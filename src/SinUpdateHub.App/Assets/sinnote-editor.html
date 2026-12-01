@@ -892,6 +892,9 @@
       let isEditorReady = false;
       let pendingLoad = null;
       let changeTimer = null;
+      let isPageDirty = false;
+      let programmaticTimer = null;
+      let currentLoadSeq = 0;
 
       let currentHeaderBg = DEFAULT_HEADER_BG;
       let currentFirstColBg = DEFAULT_FIRSTCOL_BG;
@@ -1043,29 +1046,36 @@
         }
       }
 
-      function emitContentChangedImmediate() {
+      function emitContentChangedImmediate(onlyIfDirty) {
         if (!vditor || !isEditorReady || !currentPageId || isProgrammatic) return;
+        if (onlyIfDirty === true && !isPageDirty && !changeTimer) return;
         if (changeTimer) {
           clearTimeout(changeTimer);
           changeTimer = null;
         }
+        isPageDirty = false;
         postToHost({
           type: 'contentChanged',
           pageId: currentPageId,
+          loadSeq: currentLoadSeq,
           markdown: vditor.getValue()
         });
       }
 
       function scheduleContentChanged() {
         if (!vditor || !isEditorReady || !currentPageId || isProgrammatic) return;
+        isPageDirty = true;
         if (changeTimer) clearTimeout(changeTimer);
         const capturedPageId = currentPageId;
+        const capturedSeq = currentLoadSeq;
         changeTimer = setTimeout(() => {
           changeTimer = null;
-          if (!vditor || !isEditorReady || isProgrammatic || currentPageId !== capturedPageId) return;
+          if (!vditor || !isEditorReady || isProgrammatic || currentPageId !== capturedPageId || currentLoadSeq !== capturedSeq) return;
+          isPageDirty = false;
           postToHost({
             type: 'contentChanged',
             pageId: capturedPageId,
+            loadSeq: capturedSeq,
             markdown: vditor.getValue()
           });
         }, 200);
@@ -1345,12 +1355,19 @@
         }
 
         const nextPageId = payload.pageId || null;
-        if (changeTimer && currentPageId && currentPageId !== nextPageId && !isProgrammatic) {
-          emitContentChangedImmediate();
-        } else if (changeTimer) {
+        if ((isPageDirty || changeTimer) && currentPageId && currentPageId !== nextPageId && !isProgrammatic) {
+          emitContentChangedImmediate(true);
+        }
+        if (changeTimer) {
           clearTimeout(changeTimer);
           changeTimer = null;
         }
+        if (programmaticTimer) {
+          clearTimeout(programmaticTimer);
+          programmaticTimer = null;
+        }
+        isPageDirty = false;
+        const nextSeq = typeof payload.loadSeq === 'number' ? payload.loadSeq : (currentLoadSeq + 1);
 
         const nextMd = typeof payload.markdown === 'string' ? payload.markdown : '';
         let currentVal = '';
@@ -1360,7 +1377,9 @@
           currentVal = '__err__';
         }
         const shouldReloadValue = Boolean(payload.force) || currentPageId !== nextPageId || currentVal !== nextMd;
+        if (shouldReloadValue) isProgrammatic = true;
         currentPageId = nextPageId;
+        currentLoadSeq = nextSeq;
         try { applyTableColors(payload.colors); } catch (_) {}
         try { applyTypography(payload.typography); } catch (_) {}
         try { closeAllPopovers(); } catch (_) {}
@@ -1371,14 +1390,17 @@
           try { clearSearchHighlight(); } catch (_) {}
           try { clearSelectedImage(); } catch (_) {}
           try { hideTableBar(); } catch (_) {}
-          isProgrammatic = true;
           try {
             vditor.setValue(nextMd, true);
+          } catch (_) {
+            isPageDirty = false;
           } finally {
-            setTimeout(() => {
+            programmaticTimer = setTimeout(() => {
+              programmaticTimer = null;
               isProgrammatic = false;
+              isPageDirty = false;
               hydrateInlineHtmlStyles();
-            }, 40);
+            }, 80);
           }
         } else {
           hydrateInlineHtmlStyles();
@@ -1409,7 +1431,7 @@
           if (vditor && isEditorReady) vditor.focus();
         },
         flush() {
-          emitContentChangedImmediate();
+          emitContentChangedImmediate(true);
         }
       };
 
@@ -1873,7 +1895,7 @@
           scheduleHydrateStyles();
         },
         blur() {
-          emitContentChangedImmediate();
+          emitContentChangedImmediate(true);
         }
       });
 

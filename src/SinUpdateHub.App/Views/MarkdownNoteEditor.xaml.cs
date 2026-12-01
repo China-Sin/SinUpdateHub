@@ -32,6 +32,8 @@ public partial class MarkdownNoteEditor : UserControl
     private string _pendingFontFamily = AppSettings.DefaultNoteFontFamily;
     private int _pendingZoomPercent = AppSettings.DefaultNoteZoomPercent;
     private bool _pendingForceReload;
+    private long _loadSeq;
+    private long _lastSentLoadSeq;
 
     public MarkdownNoteEditor()
     {
@@ -79,6 +81,7 @@ public partial class MarkdownNoteEditor : UserControl
         }
 
         _pendingForceReload = _pendingForceReload || force;
+        _loadSeq++;
 
         if (_isPageReady)
         {
@@ -308,6 +311,15 @@ public partial class MarkdownNoteEditor : UserControl
                 {
                     var pageId = root.TryGetProperty("pageId", out var p) ? p.GetString() : null;
                     var markdown = root.TryGetProperty("markdown", out var m) ? m.GetString() : null;
+                    long msgSeq = 0;
+                    var hasSeq = root.TryGetProperty("loadSeq", out var s) && s.TryGetInt64(out msgSeq);
+                    if (string.Equals(pageId, _pendingPageId, StringComparison.Ordinal)
+                        && hasSeq
+                        && msgSeq != _lastSentLoadSeq)
+                    {
+                        break;
+                    }
+
                     if (!string.IsNullOrEmpty(pageId) && markdown is not null)
                     {
                         ContentChanged?.Invoke(pageId, markdown);
@@ -527,11 +539,15 @@ public partial class MarkdownNoteEditor : UserControl
             return;
         }
 
+        var seq = _loadSeq;
+        _lastSentLoadSeq = seq;
+
         var payload = new
         {
             pageId = _pendingPageId,
             markdown = _pendingMarkdown,
             force = _pendingForceReload,
+            loadSeq = seq,
             colors = new
             {
                 headerBg = _pendingHeaderColor,

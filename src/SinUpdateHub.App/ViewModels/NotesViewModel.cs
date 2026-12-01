@@ -224,7 +224,8 @@ public sealed class NotePageItemViewModel : ObservableObject
     {
         var next = markdown ?? string.Empty;
         var current = Page.EnsureMarkdown();
-        if (string.Equals(current, next, StringComparison.Ordinal))
+        if (string.Equals(current, next, StringComparison.Ordinal)
+            || (string.IsNullOrWhiteSpace(current) && string.IsNullOrWhiteSpace(next)))
         {
             return false;
         }
