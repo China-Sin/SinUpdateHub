@@ -218,6 +218,11 @@ public sealed class MainViewModel : ObservableObject
         EntriesView.Filter = FilterPredicate;
 
         ReloadFromStore();
+
+        if (Enum.TryParse<MainPage>(_services.Settings.LastMainPage, true, out var savedPage) && savedPage != MainPage.Apps)
+        {
+            SetPage(savedPage);
+        }
     }
 
     /// <summary>右侧页面切换事件（窗口据此把焦点放到对应控件）。</summary>
@@ -258,6 +263,7 @@ public sealed class MainViewModel : ObservableObject
 
             if (SetProperty(ref _currentPage, value))
             {
+                _services.Settings.LastMainPage = value.ToString();
                 RaisePropertyChanged(
                     nameof(IsAppsPage),
                     nameof(IsOfficialPage),
@@ -604,6 +610,29 @@ public sealed class MainViewModel : ObservableObject
         {
             _autoBackupTimer.Start();
             _ = TriggerStartupAutoBackupCheckAsync();
+        }
+
+        if (CurrentPage == MainPage.Settings)
+        {
+            try
+            {
+                await SettingsPage.OnShownAsync();
+            }
+            catch (Exception ex)
+            {
+                AppLog.Write("启动恢复设置页状态失败", ex);
+            }
+        }
+        else if (CurrentPage == MainPage.BaiduPan)
+        {
+            try
+            {
+                await BaiduPanPage.OnShownAsync();
+            }
+            catch (Exception ex)
+            {
+                AppLog.Write("启动恢复百度网盘页状态失败", ex);
+            }
         }
     }
 

@@ -506,6 +506,7 @@ public sealed class NotesViewModel : ObservableObject
                 _selectedSection.IsSelected = true;
             }
 
+            _services.Settings.LastNoteSectionId = _selectedSection?.Id ?? string.Empty;
             OnPropertyChanged();
             RaisePropertyChanged(nameof(HasSelectedSection), nameof(HasNoSections));
 
@@ -536,6 +537,7 @@ public sealed class NotesViewModel : ObservableObject
                 _selectedPage.IsSelected = true;
             }
 
+            _services.Settings.LastNotePageId = _selectedPage?.Id ?? string.Empty;
             OnPropertyChanged();
             RaisePropertyChanged(
                 nameof(HasSelectedPage),
@@ -1219,7 +1221,22 @@ public sealed class NotesViewModel : ObservableObject
             nameof(CurrentTableFirstColumnBgColor),
             nameof(CurrentTableCellBgColor));
 
-        SelectedSection = Sections.FirstOrDefault();
+        var savedSecId = _services.Settings.LastNoteSectionId;
+        var savedPageId = _services.Settings.LastNotePageId;
+        var targetSection = (!string.IsNullOrWhiteSpace(savedSecId)
+            ? Sections.FirstOrDefault(s => string.Equals(s.Id, savedSecId, StringComparison.Ordinal))
+            : null) ?? Sections.FirstOrDefault();
+
+        SelectedSection = targetSection;
+        if (targetSection is not null && !string.IsNullOrWhiteSpace(savedPageId))
+        {
+            var targetPage = targetSection.Pages.FirstOrDefault(p => string.Equals(p.Id, savedPageId, StringComparison.Ordinal));
+            if (targetPage is not null)
+            {
+                SelectedPage = targetPage;
+            }
+        }
+
         EditorReloadPageRequested?.Invoke(_selectedPage, true);
         RaiseSectionAndPageCommandsCanExecute();
 

@@ -325,6 +325,9 @@ internal sealed class SmokeRunner
                 WebDavPassword = password,
                 GitHubToken = token,
                 WebDavFolder = "我的备份/SinUpdateHub",
+                LastMainPage = "Notes",
+                LastNoteSectionId = "sec-genshin",
+                LastNotePageId = "page-inazuma",
             };
 
             settingsStore.Save(settings);
@@ -339,11 +342,14 @@ internal sealed class SmokeRunner
                 reloaded.WebDavPassword == password && reloaded.GitHubToken == token,
                 $"密码一致={reloaded.WebDavPassword == password}，Token 一致={reloaded.GitHubToken == token}");
             Check(
-                "SettingsStore：普通字段往返",
+                "SettingsStore：普通字段与关闭前页面记忆往返",
                 reloaded.WebDavUrl == "https://dav.example.com/dav/"
                 && reloaded.WebDavFolder == "我的备份/SinUpdateHub"
-                && reloaded.ProxyMode == ProxyMode.Custom,
-                $"实际：Url={reloaded.WebDavUrl}，Folder={reloaded.WebDavFolder}，Proxy={reloaded.ProxyMode}");
+                && reloaded.ProxyMode == ProxyMode.Custom
+                && reloaded.LastMainPage == "Notes"
+                && reloaded.LastNoteSectionId == "sec-genshin"
+                && reloaded.LastNotePageId == "page-inazuma",
+                $"实际：Url={reloaded.WebDavUrl}，LastPage={reloaded.LastMainPage}/{reloaded.LastNoteSectionId}/{reloaded.LastNotePageId}");
 
             var partialPath = Path.Combine(tempDir, "settings-partial.json");
             File.WriteAllText(partialPath, "{ \"webDavUrl\": \"https://dav.example.com/dav/\" }");

@@ -1690,21 +1690,79 @@
         }
       }, true);
 
+      function resolveCellFromSelection(root, sel) {
+        if (!root || !sel || sel.rangeCount === 0) return null;
+        const range = sel.getRangeAt(0);
+        const candidates = [sel.anchorNode, range.startContainer];
+        for (const raw of candidates) {
+          if (!raw) continue;
+          let el = raw.nodeType === 3 ? raw.parentElement : raw;
+          if (el && (el.tagName === 'TR' || el.tagName === 'THEAD' || el.tagName === 'TBODY')) {
+            const idx = Math.min(Math.max(0, range.startOffset), Math.max(0, el.children.length - 1));
+            el = el.children[idx] || el;
+          }
+          const cell = el && el.closest ? el.closest('td, th') : null;
+          if (cell && root.contains(cell)) return cell;
+        }
+        return null;
+      }
+
+      function writeLinesIntoCell(cell, text) {
+        while (cell.firstChild) cell.removeChild(cell.firstChild);
+        const normalized = String(text || '').replace(/\r\n/g, '\n').replace(/\r/g, '\n').replace(/\n+$/g, '');
+        const lines = normalized.split('\n');
+        let lastNode = null;
+        lines.forEach((line, idx) => {
+          if (idx > 0) {
+            const br = document.createElement('br');
+            cell.appendChild(br);
+            lastNode = br;
+          }
+          if (line.length > 0) {
+            const tn = document.createTextNode(line);
+            cell.appendChild(tn);
+            lastNode = tn;
+          }
+        });
+        return lastNode;
+      }
+
+      function extractPastedGrid(dt) {
+        const htmlText = dt.getData('text/html') || '';
+        if (/<table[\s>]/i.test(htmlText) && /<(td|th)[\s>]/i.test(htmlText)) {
+          try {
+            const parsed = new DOMParser().parseFromString(htmlText, 'text/html');
+            const tbl = parsed.querySelector('table');
+            if (tbl) {
+              const rows = Array.from(tbl.querySelectorAll('tr')).map((tr) =>
+                Array.from(tr.querySelectorAll('th, td')).map((td) => (td.innerText || td.textContent || '').trim())
+              ).filter((r) => r.length > 0);
+              const totalCells = rows.reduce((sum, r) => sum + r.length, 0);
+              if (rows.length > 1 || totalCells > 1) {
+                return rows;
+              }
+            }
+          } catch (_) {}
+        }
+        const plain = dt.getData('text/plain') || '';
+        if (plain.includes('\t')) {
+          const normalized = plain.replace(/\r\n/g, '\n').replace(/\r/g, '\n').replace(/\n+$/g, '');
+          const rows = normalized.split('\n').map((line) => line.split('\t'));
+          if (rows.length > 1 || (rows[0] && rows[0].length > 1)) {
+            return rows;
+          }
+        }
+        return null;
+      }
+
       document.addEventListener('paste', (e) => {
         if (!vditor || !vditor.vditor) return;
         if ((vditor.vditor.currentMode || 'ir') === 'sv') return;
 
         const root = getActiveEditorElement();
         const sel = window.getSelection();
-        if (!root || !sel || sel.rangeCount === 0) return;
-
-        let anchor = sel.anchorNode;
-        if (!anchor) return;
-        if (anchor.nodeType === 3) anchor = anchor.parentElement;
-        if (!anchor || !root.contains(anchor)) return;
-
-        const cell = anchor.closest ? anchor.closest('td, th') : null;
-        if (!cell || !root.contains(cell)) return;
+        const cell = resolveCellFromSelection(root, sel);
+        if (!cell) return;
 
         const dt = e.clipboardData;
         if (!dt) return;
@@ -1718,24 +1776,92 @@
           }
         }
 
-        // 剪贴板若是完整的 HTML 表格（如从 Excel 多列复制），放行原生处理
-        const htmlText = dt.getData('text/html') || '';
-        if (/<table[\s>]/i.test(htmlText) && /<td[\s>]/i.test(htmlText)) {
-          // 仅当包含多列单元格时放行；单单元格多行 HTML 仍落入当前单元格
-          const tdMatches = htmlText.match(/<(td|th)[\s>]/gi);
-          if (tdMatches && tdMatches.length > 1) {
+        // 1) 多单元格表格（Excel / 网页表格 / Tab 分隔文本）：从当前单元格起按行列写入并自动扩充表格
+        const grid = extractPastedGrid(dt);
+        if (grid && grid.length > 0) {
+          const table = cell.closest('table');
+          if (table) {
+            e.preventDefault();
+            e.stopPropagation();
+            e.stopImmediatePropagation();
+            recordUndoSnapshot();
+
+            const allRows = Array.from(table.querySelectorAll('tr'));
+            const startTr = cell.closest('tr');
+            const startRow = Math.max(0, allRows.indexOf(startTr));
+            const startCol = Math.max(0, startTr ? Array.from(startTr.children).indexOf(cell) : 0);
+            const neededCols = startCol + Math.max(...grid.map((r) => r.length));
+            const neededRows = startRow + grid.length;
+
+            // 补齐列数
+            allRows.forEach((tr) => {
+              const tag = tr.closest('thead') ? 'th' : 'td';
+              while (tr.children.length < neededCols) {
+                tr.appendChild(document.createElement(tag));
+              }
+            });
+
+            // 补齐行数
+            let tbody = table.querySelector('tbody');
+            if (!tbody) {
+              tbody = document.createElement('tbody');
+              table.appendChild(tbody);
+            }
+            const colCount = Math.max(neededCols, allRows[0] ? allRows[0].children.length : neededCols);
+            while (table.querySelectorAll('tr').length < neededRows) {
+              const newTr = document.createElement('tr');
+              for (let c = 0; c < colCount; c++) {
+                newTr.appendChild(document.createElement('td'));
+              }
+              tbody.appendChild(newTr);
+            }
+
+            const finalRows = Array.from(table.querySelectorAll('tr'));
+            let lastTargetCell = cell;
+            let lastInserted = null;
+            for (let r = 0; r < grid.length; r++) {
+              const targetTr = finalRows[startRow + r];
+              if (!targetTr) continue;
+              for (let c = 0; c < grid[r].length; c++) {
+                const targetCell = targetTr.children[startCol + c];
+                if (!targetCell) continue;
+                lastTargetCell = targetCell;
+                lastInserted = writeLinesIntoCell(targetCell, grid[r][c]);
+              }
+            }
+
+            const caretRange = document.createRange();
+            if (lastInserted) {
+              caretRange.setStartAfter(lastInserted);
+            } else {
+              caretRange.selectNodeContents(lastTargetCell);
+            }
+            caretRange.collapse(false);
+            sel.removeAllRanges();
+            sel.addRange(caretRange);
+
+            recordUndoSnapshot();
+            updateTableBarSoon();
+            emitContentChangedImmediate();
             return;
           }
         }
 
-        const plain = dt.getData('text/plain');
-        if (!plain || (!plain.includes('\n') && !plain.includes('\r'))) {
-          return;
+        // 2) 单格文本（单行、多行或普通 HTML）：强制限制在当前单元格内，多行转为 <br> 换行，绝不溢出到表格外部
+        let plain = dt.getData('text/plain');
+        if (!plain) {
+          const htmlText = dt.getData('text/html') || '';
+          if (htmlText) {
+            const tmp = document.createElement('div');
+            tmp.innerHTML = htmlText;
+            plain = tmp.innerText || tmp.textContent || '';
+          }
         }
+        if (!plain) return;
 
-        // 多行文本粘贴进单个表格单元格：转为单元格内 <br> 换行，绝不拆散到多行表格或外部段落
         e.preventDefault();
         e.stopPropagation();
+        e.stopImmediatePropagation();
 
         const normalized = plain.replace(/\r\n/g, '\n').replace(/\r/g, '\n').replace(/\n+$/g, '');
         const lines = normalized.split('\n');
@@ -1744,10 +1870,14 @@
         recordUndoSnapshot();
 
         const range = sel.getRangeAt(0);
-        // 若选区跨越了单元格边界，收拢到当前单元格内
-        if (!cell.contains(range.endContainer)) {
+        // 若选区起点或终点跨越了单元格边界，收拢到当前单元格内
+        if (!cell.contains(range.startContainer) || !cell.contains(range.endContainer)) {
           range.selectNodeContents(cell);
-          range.collapse(false);
+          if (range.collapsed) {
+            range.collapse(false);
+          } else {
+            range.deleteContents();
+          }
         } else if (!range.collapsed) {
           range.deleteContents();
         }

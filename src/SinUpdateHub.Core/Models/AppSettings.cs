@@ -113,6 +113,9 @@ public sealed class AppSettings
     public double WindowWidth { get; set; } = 1180;
     public double WindowHeight { get; set; } = 780;
     public bool WindowMaximized { get; set; }
+    public string LastMainPage { get; set; } = string.Empty;
+    public string LastNoteSectionId { get; set; } = string.Empty;
+    public string LastNotePageId { get; set; } = string.Empty;
 
     public AppSettings Clone() => (AppSettings)MemberwiseClone();
 }

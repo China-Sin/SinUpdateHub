@@ -88,6 +88,9 @@ public sealed class SettingsStore : ISettingsStore
             stored.BaiduRefreshToken ??= defaults.BaiduRefreshToken;
             stored.BaiduUserName ??= defaults.BaiduUserName;
             stored.BaiduDownloadDir ??= defaults.BaiduDownloadDir;
+            stored.LastMainPage ??= string.Empty;
+            stored.LastNoteSectionId ??= string.Empty;
+            stored.LastNotePageId ??= string.Empty;
             if (string.IsNullOrWhiteSpace(stored.BaiduDefaultDir))
             {
                 stored.BaiduDefaultDir = defaults.BaiduDefaultDir;
