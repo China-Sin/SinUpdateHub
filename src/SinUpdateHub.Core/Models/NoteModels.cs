@@ -104,6 +104,21 @@ public sealed class NotePage
     public const string Default3x3MarkdownTable =
         "| 列1 | 列2 | 列3 |\n| --- | --- | --- |\n|  |  |  |\n|  |  |  |";
 
+    public const string Default3x3HtmlTable =
+        "<table><tbody><tr><th><p>列1</p></th><th><p>列2</p></th><th><p>列3</p></th></tr><tr><td><p></p></td><td><p></p></td><td><p></p></td></tr><tr><td><p></p></td><td><p></p></td><td><p></p></td></tr></tbody></table><p></p>";
+
+    private static readonly System.Text.RegularExpressions.Regex HtmlBlockBreakRegex = new(
+        @"</?(p|div|tr|li|h[1-6]|blockquote|pre|br)\b[^>]*>",
+        System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.Compiled);
+
+    private static readonly System.Text.RegularExpressions.Regex HtmlCellSepRegex = new(
+        @"</(td|th)\s*>",
+        System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.Compiled);
+
+    private static readonly System.Text.RegularExpressions.Regex AnyHtmlTagRegex = new(
+        @"<[^>]+>",
+        System.Text.RegularExpressions.RegexOptions.Compiled);
+
     private static readonly System.Text.RegularExpressions.Regex InlineDataUriRegex = new(
         @"data:image/(?<subType>[a-zA-Z0-9.+-]+);base64,(?<base64>[A-Za-z0-9+/=\r\n]+)",
         System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.Compiled);
@@ -156,8 +171,11 @@ public sealed class NotePage
 
     public DateTimeOffset UpdatedAt { get; set; } = DateTimeOffset.Now;
 
-    /// <summary>Typora 风格 Markdown 正文（为空时首次读取会自动由旧版 Blocks 迁移生成）。</summary>
+    /// <summary>旧版 Markdown 正文（兼容历史数据与备份，首次在新版富文本编辑器打开时自动无损迁移至 ContentHtml）。</summary>
     public string? Markdown { get; set; }
+
+    /// <summary>Word 风格富文本 HTML 正文（TipTap/ProseMirror 标准语义 HTML）。</summary>
+    public string? ContentHtml { get; set; }
 
     public string TableHeaderBgColor { get; set; } = NoteTable.DefaultHeaderBgColor;
 
@@ -192,6 +210,7 @@ public sealed class NotePage
             CreatedAt = CreatedAt,
             UpdatedAt = UpdatedAt,
             Markdown = Markdown,
+            ContentHtml = ContentHtml,
             TableHeaderBgColor = TableHeaderBgColor,
             TableFirstColumnBgColor = TableFirstColumnBgColor,
             TableCellBgColor = TableCellBgColor,
@@ -356,9 +375,10 @@ public sealed class NotePage
         }
 
         var referenced = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        if (!string.IsNullOrEmpty(Markdown))
+        var activeSource = ContentHtml is not null ? ContentHtml : Markdown;
+        if (!string.IsNullOrEmpty(activeSource))
         {
-            foreach (System.Text.RegularExpressions.Match m in VirtualImageKeyRegex.Matches(Markdown))
+            foreach (System.Text.RegularExpressions.Match m in VirtualImageKeyRegex.Matches(activeSource))
             {
                 var k = m.Groups["key"].Value;
                 if (!string.IsNullOrWhiteSpace(k))
@@ -380,6 +400,52 @@ public sealed class NotePage
         }
 
         return true;
+    }
+
+    /// <summary>获取当前页供全文检索与摘要预览的可见纯文本（优先解析富文本 ContentHtml，兼容旧版 Markdown）。</summary>
+    public string GetSearchablePlainText()
+    {
+        if (ContentHtml is not null)
+        {
+            return HtmlToSearchablePlainText(ContentHtml);
+        }
+
+        return ToSearchablePlainText(EnsureMarkdown());
+    }
+
+    /// <summary>将富文本 HTML 转为供全文搜索与摘要预览的纯文本。</summary>
+    public static string HtmlToSearchablePlainText(string? html)
+    {
+        if (string.IsNullOrWhiteSpace(html))
+        {
+            return string.Empty;
+        }
+
+        var cleaned = InlineDataUriRegex.Replace(html, string.Empty);
+        cleaned = HtmlCellSepRegex.Replace(cleaned, " ");
+        cleaned = HtmlBlockBreakRegex.Replace(cleaned, "\n");
+        cleaned = AnyHtmlTagRegex.Replace(cleaned, string.Empty);
+        cleaned = System.Net.WebUtility.HtmlDecode(cleaned);
+
+        var lines = cleaned.Replace("\r\n", "\n").Split('\n');
+        var sb = new System.Text.StringBuilder(cleaned.Length);
+        foreach (var rawLine in lines)
+        {
+            var line = rawLine.Trim();
+            if (line.Length == 0)
+            {
+                continue;
+            }
+
+            if (sb.Length > 0)
+            {
+                sb.Append('\n');
+            }
+
+            sb.Append(line);
+        }
+
+        return sb.ToString();
     }
 
     private static string ExtensionFromMimeSubType(string subType) => subType.ToLowerInvariant() switch

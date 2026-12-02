@@ -58,10 +58,11 @@ public partial class NotesView : UserControl
         _subscribedVm.TableColorsChangedRequested += OnTableColorsChangedRequested;
         _subscribedVm.ClearSearchHighlightRequested += OnClearSearchHighlightRequested;
         _subscribedVm.FlushEditorRequested += OnFlushEditorRequested;
+        _subscribedVm.FlushEditorAsyncRequested = () => MarkdownEditor.FlushPendingEditsAsync();
         _subscribedVm.TypographyChangedRequested += OnTypographyChangedRequested;
 
         MarkdownEditor.UpdateTypography(_subscribedVm.NoteFontFamily, _subscribedVm.NoteZoomPercent);
-        MarkdownEditor.LoadPage(_subscribedVm.SelectedPage, force: true);
+        MarkdownEditor.LoadPage(_subscribedVm.SelectedPage, force: false);
     }
 
     private void Unsubscribe()
@@ -74,6 +75,7 @@ public partial class NotesView : UserControl
             _subscribedVm.TableColorsChangedRequested -= OnTableColorsChangedRequested;
             _subscribedVm.ClearSearchHighlightRequested -= OnClearSearchHighlightRequested;
             _subscribedVm.FlushEditorRequested -= OnFlushEditorRequested;
+            _subscribedVm.FlushEditorAsyncRequested = null;
             _subscribedVm.TypographyChangedRequested -= OnTypographyChangedRequested;
             _subscribedVm = null;
         }
@@ -113,9 +115,9 @@ public partial class NotesView : UserControl
         Vm?.RegisterPastedImage(pageId, imageId, mimeType, base64);
     }
 
-    private void OnEditorTableColorsChanged(string headerBg, string firstColBg, string cellBg)
+    private void OnEditorTableColorsChanged(string? pageId, string headerBg, string firstColBg, string cellBg)
     {
-        Vm?.UpdateTableColorsFromEditor(headerBg, firstColBg, cellBg);
+        Vm?.UpdateTableColorsFromEditor(pageId, headerBg, firstColBg, cellBg);
     }
 
     private void OnEditorFontFamilyChanged(string fontFamily)
@@ -265,9 +267,9 @@ public partial class NotesView : UserControl
 
     private void OnNavigateToMatchRequested(NoteSearchResultItem item, bool focusTarget)
     {
-        Dispatcher.BeginInvoke(DispatcherPriority.Loaded, () =>
+        if (item.IsTitleMatch)
         {
-            if (item.IsTitleMatch)
+            Dispatcher.BeginInvoke(DispatcherPriority.Loaded, () =>
             {
                 MarkdownEditor.ClearSearchHighlight();
                 PageTitleTextBox.BringIntoView();
@@ -279,15 +281,15 @@ public partial class NotesView : UserControl
                 var start = Math.Clamp(item.MatchIndex, 0, PageTitleTextBox.Text.Length);
                 var len = Math.Clamp(item.MatchLength, 0, PageTitleTextBox.Text.Length - start);
                 PageTitleTextBox.Select(start, len);
-                return;
-            }
+            });
+            return;
+        }
 
-            MarkdownEditor.HighlightSearch(Vm?.SearchText ?? string.Empty, item.OccurrenceIndex);
-            if (focusTarget)
-            {
-                MarkdownEditor.FocusEditor();
-            }
-        });
+        MarkdownEditor.HighlightSearch(Vm?.SearchText ?? string.Empty, item.OccurrenceIndex);
+        if (focusTarget)
+        {
+            MarkdownEditor.FocusEditor();
+        }
     }
 
     private static bool IsDescendantOf(DependencyObject? current, DependencyObject? ancestor)

@@ -29,7 +29,7 @@
     <None Update="Assets\app.ico">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </None>
-    <EmbeddedResource Include="Assets\vditor-dist.zip" LogicalName="SinUpdateHub.App.Assets.vditor-dist.zip" />
+    <EmbeddedResource Include="Assets\sinnote-tiptap.bundle.js" LogicalName="SinUpdateHub.App.Assets.sinnote-tiptap.bundle.js" />
     <EmbeddedResource Include="Assets\sinnote-editor.html" LogicalName="SinUpdateHub.App.Assets.sinnote-editor.html" />
   </ItemGroup>
 

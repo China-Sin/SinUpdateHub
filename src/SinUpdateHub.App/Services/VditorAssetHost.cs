@@ -9,9 +9,9 @@ namespace SinUpdateHub.App.Services;
 /// <summary>将内嵌的离线 Vditor 资源包与笔记图片缓存按版本解压/落盘到本地用户目录，供 WebView2 虚拟域名零联网加载。</summary>
 public static class VditorAssetHost
 {
-    private const string VditorZipResourceName = "SinUpdateHub.App.Assets.vditor-dist.zip";
+    private const string EditorBundleResourceName = "SinUpdateHub.App.Assets.sinnote-tiptap.bundle.js";
     private const string EditorHtmlResourceName = "SinUpdateHub.App.Assets.sinnote-editor.html";
-    private const string StampVersion = "vditor-4.0.1-r16";
+    private const string StampVersion = "tiptap-2.0.0-r1";
 
     public const string NoteImagesHostName = "sinnote-img.local";
 
@@ -90,7 +90,7 @@ public static class VditorAssetHost
         }
     }
 
-    /// <summary>确保离线 Vditor dist 与 editor.html 已完整解压并返回 AssetRootDir。</summary>
+    /// <summary>确保离线富文本编辑器静态资源（editor.html + sinnote-tiptap.bundle.js）已完整落盘并返回 AssetRootDir。</summary>
     public static string EnsureAssetsExtracted()
     {
         lock (SyncRoot)
@@ -99,21 +99,19 @@ public static class VditorAssetHost
 
             var root = AssetRootDir;
             var htmlPath = Path.Combine(root, "editor.html");
-            var vditorMainJs = Path.Combine(root, "vditor", "dist", "index.min.js");
-            var luteJs = Path.Combine(root, "vditor", "dist", "js", "lute", "lute.min.js");
+            var bundlePath = Path.Combine(root, "sinnote-tiptap.bundle.js");
             var stampFile = Path.Combine(root, ".asset-stamp");
 
             var assembly = Assembly.GetExecutingAssembly();
-            using var zipStream = assembly.GetManifestResourceStream(VditorZipResourceName)
-                ?? throw new InvalidOperationException($"未找到内嵌资源：{VditorZipResourceName}");
+            using var bundleStream = assembly.GetManifestResourceStream(EditorBundleResourceName)
+                ?? throw new InvalidOperationException($"未找到内嵌资源：{EditorBundleResourceName}");
             using var htmlStream = assembly.GetManifestResourceStream(EditorHtmlResourceName)
                 ?? throw new InvalidOperationException($"未找到内嵌资源：{EditorHtmlResourceName}");
 
-            var expectedStamp = $"{StampVersion}:{zipStream.Length}:{htmlStream.Length}";
+            var expectedStamp = $"{StampVersion}:{bundleStream.Length}:{htmlStream.Length}";
             if (File.Exists(stampFile)
                 && File.Exists(htmlPath)
-                && File.Exists(vditorMainJs)
-                && File.Exists(luteJs))
+                && File.Exists(bundlePath))
             {
                 var currentStamp = File.ReadAllText(stampFile).Trim();
                 if (string.Equals(currentStamp, expectedStamp, StringComparison.Ordinal))
@@ -124,35 +122,10 @@ public static class VditorAssetHost
             }
 
             Directory.CreateDirectory(root);
-            var fullRoot = Path.GetFullPath(root);
-            if (!fullRoot.EndsWith(Path.DirectorySeparatorChar))
+
+            using (var fs = File.Create(bundlePath))
             {
-                fullRoot += Path.DirectorySeparatorChar;
-            }
-
-            using (var archive = new ZipArchive(zipStream, ZipArchiveMode.Read, leaveOpen: true))
-            {
-                foreach (var entry in archive.Entries)
-                {
-                    var normalizedRel = entry.FullName
-                        .Replace('/', Path.DirectorySeparatorChar)
-                        .Replace('\\', Path.DirectorySeparatorChar)
-                        .TrimStart(Path.DirectorySeparatorChar);
-
-                    if (string.IsNullOrEmpty(normalizedRel) || normalizedRel.EndsWith(Path.DirectorySeparatorChar))
-                    {
-                        continue;
-                    }
-
-                    var destPath = Path.GetFullPath(Path.Combine(root, normalizedRel));
-                    if (!destPath.StartsWith(fullRoot, StringComparison.OrdinalIgnoreCase))
-                    {
-                        continue;
-                    }
-
-                    Directory.CreateDirectory(Path.GetDirectoryName(destPath)!);
-                    entry.ExtractToFile(destPath, overwrite: true);
-                }
+                bundleStream.CopyTo(fs);
             }
 
             using (var reader = new StreamReader(htmlStream))

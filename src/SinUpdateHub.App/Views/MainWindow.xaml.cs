@@ -15,6 +15,7 @@ public partial class MainWindow : Window
 {
     private readonly AppServices _services;
     private readonly MainViewModel _viewModel;
+    private bool _isClosingAfterFlush;
 
     public MainWindow()
     {
@@ -57,12 +58,31 @@ public partial class MainWindow : Window
         LocationChanged += (_, _) => _viewModel.NotesPage.IsSearchDropdownOpen = false;
         StateChanged += (_, _) => _viewModel.NotesPage.IsSearchDropdownOpen = false;
         PreviewKeyDown += MainWindow_PreviewKeyDown;
-        Closing += (_, _) =>
+        Closing += async (_, e) =>
         {
-            _viewModel.NotesPage.IsSearchDropdownOpen = false;
-            _viewModel.NotesPage.FlushPendingSave();
-            _viewModel.BaiduPanPage.CancelTransfer();
-            SaveWindowState();
+            if (_isClosingAfterFlush)
+            {
+                return;
+            }
+
+            e.Cancel = true;
+            _isClosingAfterFlush = true;
+            try
+            {
+                _viewModel.NotesPage.IsSearchDropdownOpen = false;
+                await Task.WhenAny(_viewModel.NotesPage.FlushPendingSaveAsync(), Task.Delay(1500));
+                _viewModel.NotesPage.FlushPendingSave();
+                _viewModel.BaiduPanPage.CancelTransfer();
+                SaveWindowState();
+            }
+            catch (Exception ex)
+            {
+                AppLog.Write("关闭窗口刷盘失败", ex);
+            }
+            finally
+            {
+                Close();
+            }
         };
     }
 

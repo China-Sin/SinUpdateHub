@@ -25,6 +25,7 @@ public partial class MarkdownNoteEditor : UserControl
     private bool _isFailed;
 
     private string? _pendingPageId;
+    private string? _pendingHtml;
     private string _pendingMarkdown = string.Empty;
     private string _pendingHeaderColor = NoteTable.DefaultHeaderBgColor;
     private string _pendingFirstColColor = NoteTable.DefaultFirstColumnBgColor;
@@ -32,6 +33,8 @@ public partial class MarkdownNoteEditor : UserControl
     private string _pendingFontFamily = AppSettings.DefaultNoteFontFamily;
     private int _pendingZoomPercent = AppSettings.DefaultNoteZoomPercent;
     private bool _pendingForceReload;
+    private bool _isLoadingPage;
+    private (string Query, int OccurrenceIndex)? _pendingSearchHighlight;
     private long _loadSeq;
     private long _lastSentLoadSeq;
 
@@ -44,11 +47,15 @@ public partial class MarkdownNoteEditor : UserControl
         IsVisibleChanged += (_, _) => TryTriggerInitialize();
     }
 
+    public string? CurrentLoadedPageId => _pendingPageId;
+
+    public bool IsEditorReady => _isPageReady;
+
     public event Action<string, string>? ContentChanged;
     public event Action<string>? ShortcutRequested;
     public event Action? EditorFocused;
     public event Action<string, string, string, string>? ImageSavedRequested;
-    public event Action<string, string, string>? TableColorsChanged;
+    public event Action<string?, string, string, string>? TableColorsChanged;
     public event Action<string>? FontFamilyChanged;
     public event Action<int>? ZoomChanged;
 
@@ -62,9 +69,28 @@ public partial class MarkdownNoteEditor : UserControl
 
     public void LoadPage(NotePageItemViewModel? page, bool force = false)
     {
+        var nextPageId = page?.Id;
+        var nextHtml = page?.Page.ContentHtml;
+        var nextMarkdown = page is null ? string.Empty : (nextHtml is null ? page.Page.EnsureMarkdown() : string.Empty);
+        if (!force
+            && _isPageReady
+            && !_isLoadingPage
+            && string.Equals(_pendingPageId, nextPageId, StringComparison.Ordinal)
+            && string.Equals(_pendingHtml, nextHtml, StringComparison.Ordinal)
+            && string.Equals(_pendingMarkdown, nextMarkdown, StringComparison.Ordinal))
+        {
+            if (page is not null)
+            {
+                UpdateTableColors(page);
+            }
+
+            return;
+        }
+
         if (page is null)
         {
             _pendingPageId = null;
+            _pendingHtml = null;
             _pendingMarkdown = string.Empty;
             _pendingHeaderColor = NoteTable.DefaultHeaderBgColor;
             _pendingFirstColColor = NoteTable.DefaultFirstColumnBgColor;
@@ -73,7 +99,8 @@ public partial class MarkdownNoteEditor : UserControl
         else
         {
             _pendingPageId = page.Id;
-            _pendingMarkdown = page.Page.EnsureMarkdown();
+            _pendingHtml = nextHtml;
+            _pendingMarkdown = nextMarkdown;
             VditorAssetHost.SyncPageImagesToCache(page.Page);
             _pendingHeaderColor = page.TableHeaderBgColor;
             _pendingFirstColColor = page.TableFirstColumnBgColor;
@@ -81,6 +108,7 @@ public partial class MarkdownNoteEditor : UserControl
         }
 
         _pendingForceReload = _pendingForceReload || force;
+        _pendingSearchHighlight = null;
         _loadSeq++;
 
         if (_isPageReady)
@@ -140,17 +168,20 @@ public partial class MarkdownNoteEditor : UserControl
 
     public void HighlightSearch(string query, int occurrenceIndex)
     {
-        if (!_isPageReady)
+        if (!_isPageReady || _isLoadingPage)
         {
+            _pendingSearchHighlight = (query ?? string.Empty, occurrenceIndex);
             return;
         }
 
+        _pendingSearchHighlight = null;
         var queryJson = JsonSerializer.Serialize(query ?? string.Empty);
         _ = ExecuteScriptSafeAsync($"window.sinNoteApi && window.sinNoteApi.highlightSearch({queryJson}, {occurrenceIndex});");
     }
 
     public void ClearSearchHighlight()
     {
+        _pendingSearchHighlight = null;
         if (!_isPageReady)
         {
             return;
@@ -167,6 +198,50 @@ public partial class MarkdownNoteEditor : UserControl
         }
 
         _ = ExecuteScriptSafeAsync("window.sinNoteApi && window.sinNoteApi.flush();");
+    }
+
+    /// <summary>同步等待 WebView2 刷回未落盘的最新编辑内容（用于关窗、删页、备份前防丢失）。</summary>
+    public async Task FlushPendingEditsAsync()
+    {
+        if (!_isPageReady || !_isCoreReady || EditorWebView.CoreWebView2 is null)
+        {
+            return;
+        }
+
+        try
+        {
+            var rawResult = await EditorWebView.ExecuteScriptAsync(
+                "(function(){ return window.sinNoteApi && window.sinNoteApi.flushAndGet ? window.sinNoteApi.flushAndGet() : null; })()");
+            if (string.IsNullOrWhiteSpace(rawResult) || string.Equals(rawResult, "null", StringComparison.Ordinal))
+            {
+                return;
+            }
+
+            using var doc = JsonDocument.Parse(rawResult);
+            var root = doc.RootElement;
+            if (root.ValueKind != JsonValueKind.Object)
+            {
+                return;
+            }
+
+            var dirty = root.TryGetProperty("dirty", out var d) && d.ValueKind == JsonValueKind.True;
+            var pageId = root.TryGetProperty("pageId", out var p) ? p.GetString() : null;
+            var html = root.TryGetProperty("html", out var h) ? h.GetString()
+                : (root.TryGetProperty("markdown", out var m) ? m.GetString() : null);
+            if (dirty && !string.IsNullOrEmpty(pageId) && html is not null)
+            {
+                if (string.Equals(pageId, _pendingPageId, StringComparison.Ordinal))
+                {
+                    _pendingHtml = html;
+                }
+
+                ContentChanged?.Invoke(pageId, html);
+            }
+        }
+        catch (Exception ex)
+        {
+            AppLog.Write("同步刷回 Markdown 编辑器内容失败", ex);
+        }
     }
 
     public void FocusEditor()
@@ -301,16 +376,37 @@ public partial class MarkdownNoteEditor : UserControl
             {
                 case "ready":
                     _isPageReady = true;
+                    _isLoadingPage = false;
                     FallbackOverlay.Visibility = Visibility.Collapsed;
                     EditorWebView.Visibility = Visibility.Visible;
                     _ = SendSystemFontsToJsAsync();
                     _ = SendLoadPageToJsAsync();
                     break;
 
+                case "pageLoaded":
+                {
+                    var loadedPageId = root.TryGetProperty("pageId", out var lp) ? lp.GetString() : null;
+                    long loadedSeq = 0;
+                    var hasLoadedSeq = root.TryGetProperty("loadSeq", out var ls) && ls.TryGetInt64(out loadedSeq);
+                    if ((!hasLoadedSeq || loadedSeq == _lastSentLoadSeq)
+                        && string.Equals(loadedPageId, _pendingPageId, StringComparison.Ordinal))
+                    {
+                        _isLoadingPage = false;
+                        if (_pendingSearchHighlight is { } pending)
+                        {
+                            _pendingSearchHighlight = null;
+                            HighlightSearch(pending.Query, pending.OccurrenceIndex);
+                        }
+                    }
+
+                    break;
+                }
+
                 case "contentChanged":
                 {
                     var pageId = root.TryGetProperty("pageId", out var p) ? p.GetString() : null;
-                    var markdown = root.TryGetProperty("markdown", out var m) ? m.GetString() : null;
+                    var html = root.TryGetProperty("html", out var h) ? h.GetString()
+                        : (root.TryGetProperty("markdown", out var m) ? m.GetString() : null);
                     long msgSeq = 0;
                     var hasSeq = root.TryGetProperty("loadSeq", out var s) && s.TryGetInt64(out msgSeq);
                     if (string.Equals(pageId, _pendingPageId, StringComparison.Ordinal)
@@ -320,9 +416,14 @@ public partial class MarkdownNoteEditor : UserControl
                         break;
                     }
 
-                    if (!string.IsNullOrEmpty(pageId) && markdown is not null)
+                    if (!string.IsNullOrEmpty(pageId) && html is not null)
                     {
-                        ContentChanged?.Invoke(pageId, markdown);
+                        if (string.Equals(pageId, _pendingPageId, StringComparison.Ordinal))
+                        {
+                            _pendingHtml = html;
+                        }
+
+                        ContentChanged?.Invoke(pageId, html);
                     }
 
                     break;
@@ -362,7 +463,8 @@ public partial class MarkdownNoteEditor : UserControl
 
                         var altJson = JsonSerializer.Serialize(string.IsNullOrWhiteSpace(alt) ? "image" : alt);
                         var urlJson = JsonSerializer.Serialize($"https://{VditorAssetHost.NoteImagesHostName}/{safeKey}");
-                        _ = ExecuteScriptSafeAsync($"window.sinNoteApi && window.sinNoteApi.insertImageUrl({altJson}, {urlJson});");
+                        var pageIdJson = JsonSerializer.Serialize(pageId ?? string.Empty);
+                        _ = ExecuteScriptSafeAsync($"window.sinNoteApi && window.sinNoteApi.insertImageUrl({altJson}, {urlJson}, {pageIdJson});");
                     }
 
                     break;
@@ -370,29 +472,34 @@ public partial class MarkdownNoteEditor : UserControl
 
                 case "tableColorsChanged":
                 {
+                    var pageId = root.TryGetProperty("pageId", out var p) ? p.GetString() : _pendingPageId;
                     var headerBg = root.TryGetProperty("headerBg", out var h) ? h.GetString() : null;
                     var firstColBg = root.TryGetProperty("firstColBg", out var fc) ? fc.GetString() : null;
                     var cellBg = root.TryGetProperty("cellBg", out var c) ? c.GetString() : null;
 
-                    if (!string.IsNullOrWhiteSpace(headerBg))
+                    if (string.Equals(pageId, _pendingPageId, StringComparison.Ordinal))
                     {
-                        _pendingHeaderColor = headerBg;
-                    }
+                        if (!string.IsNullOrWhiteSpace(headerBg))
+                        {
+                            _pendingHeaderColor = headerBg;
+                        }
 
-                    if (!string.IsNullOrWhiteSpace(firstColBg))
-                    {
-                        _pendingFirstColColor = firstColBg;
-                    }
+                        if (!string.IsNullOrWhiteSpace(firstColBg))
+                        {
+                            _pendingFirstColColor = firstColBg;
+                        }
 
-                    if (!string.IsNullOrWhiteSpace(cellBg))
-                    {
-                        _pendingCellColor = cellBg;
+                        if (!string.IsNullOrWhiteSpace(cellBg))
+                        {
+                            _pendingCellColor = cellBg;
+                        }
                     }
 
                     TableColorsChanged?.Invoke(
-                        _pendingHeaderColor,
-                        _pendingFirstColColor,
-                        _pendingCellColor);
+                        pageId,
+                        headerBg ?? _pendingHeaderColor,
+                        firstColBg ?? _pendingFirstColColor,
+                        cellBg ?? _pendingCellColor);
                     break;
                 }
 
@@ -541,10 +648,12 @@ public partial class MarkdownNoteEditor : UserControl
 
         var seq = _loadSeq;
         _lastSentLoadSeq = seq;
+        _isLoadingPage = true;
 
         var payload = new
         {
             pageId = _pendingPageId,
+            html = _pendingHtml,
             markdown = _pendingMarkdown,
             force = _pendingForceReload,
             loadSeq = seq,

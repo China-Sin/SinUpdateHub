@@ -168,6 +168,8 @@ public sealed class NotePageItemViewModel : ObservableObject
 
     public NotesViewModel Owner => _owner;
 
+    public NoteSectionItemViewModel ParentSection => _parentSection;
+
     public NotePage Page { get; }
 
     public string Id => Page.Id;
@@ -219,21 +221,21 @@ public sealed class NotePageItemViewModel : ObservableObject
         set => SetProperty(ref _isSelected, value);
     }
 
-    /// <summary>由编辑器回写最新 Markdown 正文；仅内容变化时更新并清理已迁移的旧版 Blocks。</summary>
-    public bool SetMarkdownFromEditor(string markdown)
+    /// <summary>由 Word 风格富文本编辑器回写最新 HTML 正文；仅内容变化时更新并清理旧版 Blocks。</summary>
+    public bool SetContentHtmlFromEditor(string html)
     {
-        var next = markdown ?? string.Empty;
-        var current = Page.EnsureMarkdown();
-        if (string.Equals(current, next, StringComparison.Ordinal)
-            || (string.IsNullOrWhiteSpace(current) && string.IsNullOrWhiteSpace(next)))
+        var next = html ?? string.Empty;
+        var current = Page.ContentHtml ?? string.Empty;
+        if (Page.ContentHtml is not null
+            && (string.Equals(current, next, StringComparison.Ordinal)
+                || (string.IsNullOrWhiteSpace(current) && string.IsNullOrWhiteSpace(next))))
         {
             return false;
         }
 
-        Page.Markdown = next;
+        Page.ContentHtml = next;
         if (Page.Blocks.Count > 0)
         {
-            // 避免旧版 Blocks 内嵌图片与 Markdown 中的 data URI 重复占用存储空间
             Page.Blocks.Clear();
         }
 
@@ -300,10 +302,12 @@ public sealed class NotesViewModel : ObservableObject
     private readonly AppServices _services;
     private readonly DispatcherTimer _autoSaveTimer;
     private readonly DispatcherTimer _settingsSaveTimer;
+    private readonly SemaphoreSlim _backgroundSaveGate = new(1, 1);
+    private int _saveGeneration;
 
     private NoteSectionItemViewModel? _selectedSection;
     private NotePageItemViewModel? _selectedPage;
-    private string _statusMessage = "Typora 即时渲染模式：支持表格、代码块、Ctrl+V 粘贴截图、Ctrl+Z 撤销、Ctrl+F/E 查找";
+    private string _statusMessage = "Word 风格富文本模式：支持表格、高亮、字色、字体、Ctrl+V 粘贴截图、Ctrl+Z 撤销、Ctrl+F/E 查找";
     private bool _hasPendingChanges;
     private bool _hasPendingSettingsSave;
 
@@ -320,12 +324,12 @@ public sealed class NotesViewModel : ObservableObject
 
         _autoSaveTimer = new DispatcherTimer
         {
-            Interval = TimeSpan.FromMilliseconds(400),
+            Interval = TimeSpan.FromMilliseconds(1200),
         };
         _autoSaveTimer.Tick += (_, _) =>
         {
             _autoSaveTimer.Stop();
-            SaveNow();
+            _ = SaveInBackgroundAsync();
         };
 
         _settingsSaveTimer = new DispatcherTimer
@@ -464,6 +468,9 @@ public sealed class NotesViewModel : ObservableObject
 
     /// <summary>在强制刷盘前通知宿主同步刷回未防抖完的编辑内容。</summary>
     public event Action? FlushEditorRequested;
+
+    /// <summary>异步等待宿主从 WebView2 同步取回最新编辑内容（用于关窗/删页等防丢场景）。</summary>
+    public Func<Task>? FlushEditorAsyncRequested { get; set; }
 
     /// <summary>通知编辑器应用最新的字体格式与画布缩放比例。</summary>
     public event Action<string, int>? TypographyChangedRequested;
@@ -711,8 +718,8 @@ public sealed class NotesViewModel : ObservableObject
 
     // ---------- 编辑器桥接回调 ----------
 
-    /// <summary>接收来自 WebView2 Vditor 编辑器的内容改动（按 pageId 精确落位，防止切页竞态串页）。</summary>
-    public void UpdatePageMarkdownFromEditor(string pageId, string markdown)
+    /// <summary>接收来自 WebView2 富文本编辑器的内容改动（按 pageId 精确落位，防止切页竞态串页）。</summary>
+    public void UpdatePageMarkdownFromEditor(string pageId, string html)
     {
         var target = FindPageById(pageId);
         if (target is null)
@@ -720,7 +727,7 @@ public sealed class NotesViewModel : ObservableObject
             return;
         }
 
-        if (target.SetMarkdownFromEditor(markdown))
+        if (target.SetContentHtmlFromEditor(html))
         {
             ScheduleSave();
         }
@@ -734,7 +741,9 @@ public sealed class NotesViewModel : ObservableObject
             return;
         }
 
-        var target = FindPageById(pageId) ?? SelectedPage;
+        var target = !string.IsNullOrWhiteSpace(pageId)
+            ? FindPageById(pageId)
+            : SelectedPage;
         if (target is null)
         {
             return;
@@ -750,22 +759,29 @@ public sealed class NotesViewModel : ObservableObject
         StatusMessage = "已插入图片（单击选中后按退格可删除，双击放大预览）";
     }
 
-    /// <summary>接收来自 Vditor 工具栏内聚调色板的配色变更并落盘。</summary>
-    public void UpdateTableColorsFromEditor(string? headerBg, string? firstColBg, string? cellBg)
+    /// <summary>接收来自 Vditor 工具栏内聚调色板的配色变更并落盘（按 pageId 精确落位）。</summary>
+    public void UpdateTableColorsFromEditor(string? pageId, string? headerBg, string? firstColBg, string? cellBg)
     {
-        if (SelectedPage is null)
+        var target = !string.IsNullOrWhiteSpace(pageId)
+            ? FindPageById(pageId)
+            : SelectedPage;
+        if (target is null)
         {
             return;
         }
 
-        if (SelectedPage.ApplyTableColors(headerBg, firstColBg, cellBg))
+        if (target.ApplyTableColors(headerBg, firstColBg, cellBg))
         {
-            RaisePropertyChanged(
-                nameof(CurrentTableHeaderBgColor),
-                nameof(CurrentTableFirstColumnBgColor),
-                nameof(CurrentTableCellBgColor));
-            SaveNow();
-            StatusMessage = $"已更新表格配色（首行 {SelectedPage.TableHeaderBgColor} · 首列 {SelectedPage.TableFirstColumnBgColor} · 内容 {SelectedPage.TableCellBgColor}）";
+            if (ReferenceEquals(target, SelectedPage))
+            {
+                RaisePropertyChanged(
+                    nameof(CurrentTableHeaderBgColor),
+                    nameof(CurrentTableFirstColumnBgColor),
+                    nameof(CurrentTableCellBgColor));
+            }
+
+            ScheduleSave();
+            StatusMessage = $"已更新表格配色（首行 {target.TableHeaderBgColor} · 首列 {target.TableFirstColumnBgColor} · 内容 {target.TableCellBgColor}）";
         }
     }
 
@@ -1027,7 +1043,7 @@ public sealed class NotesViewModel : ObservableObject
         int maxResults)
     {
         var titleIndices = FindAllIndices(page.Title, query, maxResults);
-        var searchableBody = NotePage.ToSearchablePlainText(page.Page.EnsureMarkdown());
+        var searchableBody = page.Page.GetSearchablePlainText();
         var bodyIndices = FindAllIndices(searchableBody, query, maxResults);
 
         var totalHits = titleIndices.Count + bodyIndices.Count;
@@ -1295,9 +1311,112 @@ public sealed class NotesViewModel : ObservableObject
         }
     }
 
+    /// <summary>异步等待 WebView2 编辑器刷回最新改动并落盘（关闭窗口前调用，彻底防止丢最后几笔输入）。</summary>
+    public async Task FlushPendingSaveAsync()
+    {
+        if (FlushEditorAsyncRequested is not null)
+        {
+            await FlushEditorAsyncRequested.Invoke();
+        }
+        else
+        {
+            FlushEditorRequested?.Invoke();
+        }
+
+        _autoSaveTimer.Stop();
+        if (_hasPendingChanges)
+        {
+            SaveNow();
+        }
+
+        _settingsSaveTimer.Stop();
+        if (_hasPendingSettingsSave)
+        {
+            _hasPendingSettingsSave = false;
+            _services.SaveSettings();
+        }
+    }
+
+    /// <summary>在后台线程串行写入快照，彻底避免大量 Base64 图片序列化阻塞 UI 线程导致打字卡顿。</summary>
+    private async Task SaveInBackgroundAsync()
+    {
+        if (!_hasPendingChanges)
+        {
+            return;
+        }
+
+        var gen = Interlocked.Increment(ref _saveGeneration);
+        AppData snapshot;
+        try
+        {
+            snapshot = new AppData
+            {
+                SchemaVersion = _services.Data.SchemaVersion,
+                UpdatedAt = DateTimeOffset.Now,
+                Entries = _services.Data.Entries.ToList(),
+                NoteSections = NoteSection.CloneList(_services.Data.NoteSections),
+                NoteTrash = NoteTrashItem.CloneList(_services.Data.NoteTrash),
+            };
+        }
+        catch (Exception ex)
+        {
+            AppLog.Write("构建笔记后台保存快照失败，回退同步保存", ex);
+            SaveNow();
+            return;
+        }
+
+        _hasPendingChanges = false;
+        var dispatcher = System.Windows.Application.Current?.Dispatcher;
+        try
+        {
+            await _backgroundSaveGate.WaitAsync();
+            try
+            {
+                if (Volatile.Read(ref _saveGeneration) != gen)
+                {
+                    return;
+                }
+
+                await Task.Run(() => _services.AppStore.Save(snapshot));
+            }
+            finally
+            {
+                _backgroundSaveGate.Release();
+            }
+
+            if (Volatile.Read(ref _saveGeneration) == gen)
+            {
+                var msg = $"已自动保存（{DateTime.Now:HH:mm:ss}）";
+                if (dispatcher is not null && !dispatcher.CheckAccess())
+                {
+                    _ = dispatcher.BeginInvoke(() => StatusMessage = msg);
+                }
+                else
+                {
+                    StatusMessage = msg;
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            AppLog.Write("后台保存笔记数据失败", ex);
+            var errMsg = "保存失败：" + ex.Message;
+            if (dispatcher is not null && !dispatcher.CheckAccess())
+            {
+                _ = dispatcher.BeginInvoke(() => StatusMessage = errMsg);
+            }
+            else
+            {
+                StatusMessage = errMsg;
+            }
+        }
+    }
+
     public void SaveNow()
     {
         _autoSaveTimer.Stop();
+        Interlocked.Increment(ref _saveGeneration);
+        _backgroundSaveGate.Wait();
         try
         {
             _services.SaveData();
@@ -1308,6 +1427,10 @@ public sealed class NotesViewModel : ObservableObject
         {
             AppLog.Write("保存笔记数据失败", ex);
             StatusMessage = "保存失败：" + ex.Message;
+        }
+        finally
+        {
+            _backgroundSaveGate.Release();
         }
     }
 
@@ -1472,7 +1595,7 @@ public sealed class NotesViewModel : ObservableObject
     private void DeletePage(object? parameter)
     {
         var target = parameter as NotePageItemViewModel ?? SelectedPage;
-        var section = SelectedSection;
+        var section = target?.ParentSection ?? SelectedSection;
         if (target is null || section is null)
         {
             return;
@@ -1886,7 +2009,8 @@ public sealed class NotesViewModel : ObservableObject
             Title = title,
             CreatedAt = DateTimeOffset.Now,
             UpdatedAt = DateTimeOffset.Now,
-            Markdown = withDefaultTable ? NotePage.Default3x3MarkdownTable + "\n\n" : string.Empty,
+            ContentHtml = withDefaultTable ? NotePage.Default3x3HtmlTable : string.Empty,
+            Markdown = string.Empty,
             TableHeaderBgColor = NoteTable.DefaultHeaderBgColor,
             TableFirstColumnBgColor = NoteTable.DefaultFirstColumnBgColor,
             TableCellBgColor = NoteTable.DefaultCellBgColor,
