@@ -97,6 +97,7 @@ public sealed class WingetSourceProvider : IUpdateSourceProvider
                 Url = installer.Url!,
                 Size = null,
                 ContentType = null,
+                Sha256 = installer.Sha256,
             };
         }
 
@@ -109,6 +110,7 @@ public sealed class WingetSourceProvider : IUpdateSourceProvider
             DownloadUrl = candidate?.Url,
             AssetName = candidate?.Name,
             AssetSize = null,
+            AssetSha256 = candidate?.Sha256,
             ReleasePageUrl = releasePageUrl,
             HomepageUrl = homepage,
             Candidates = candidate is null ? new List<AssetCandidate>() : new List<AssetCandidate> { candidate },
@@ -553,13 +555,14 @@ public sealed class WingetSourceProvider : IUpdateSourceProvider
         DownloadUrl = source.DownloadUrl,
         AssetName = source.AssetName,
         AssetSize = source.AssetSize,
+        AssetSha256 = source.AssetSha256,
         ReleasePageUrl = source.ReleasePageUrl,
         HomepageUrl = source.HomepageUrl,
         ReleaseNotes = source.ReleaseNotes,
         PublishedAt = source.PublishedAt,
         Advisory = source.Advisory,
         Candidates = source.Candidates
-            .Select(c => new AssetCandidate { Name = c.Name, Url = c.Url, Size = c.Size, ContentType = c.ContentType })
+            .Select(c => new AssetCandidate { Name = c.Name, Url = c.Url, Size = c.Size, ContentType = c.ContentType, Sha256 = c.Sha256 })
             .ToList(),
     };
 

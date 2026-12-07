@@ -6,7 +6,7 @@ using SinUpdateHub.Core.Services;
 
 namespace SinUpdateHub.App.Services;
 
-/// <summary>将内嵌的离线 Vditor 资源包与笔记图片缓存按版本解压/落盘到本地用户目录，供 WebView2 虚拟域名零联网加载。</summary>
+/// <summary>将内嵌的离线 TipTap 编辑器静态资源与笔记图片缓存按版本落盘到本地用户目录，供 WebView2 虚拟域名零联网加载。</summary>
 public static class VditorAssetHost
 {
     private const string EditorBundleResourceName = "SinUpdateHub.App.Assets.sinnote-tiptap.bundle.js";

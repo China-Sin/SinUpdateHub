@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Net;
 using System.Net.Http.Headers;
+using System.Security.Cryptography;
 using SinUpdateHub.Core.Abstractions;
 using SinUpdateHub.Core.Models;
 
@@ -35,11 +36,20 @@ public sealed class DownloadService : IDownloadService
         _settings = settings ?? throw new ArgumentNullException(nameof(settings));
     }
 
-    /// <summary>下载到缓存目录并返回本地完整路径（内部最多重试 3 次）。</summary>
-    public async Task<string> DownloadAsync(
+    /// <summary>下载到缓存目录并返回本地完整路径（内部最多重试 3 次，支持 HTTP Range 断点续传）。</summary>
+    public Task<string> DownloadAsync(
         string url,
         string targetFileName,
         IProgress<DownloadProgress>? progress = null,
+        CancellationToken ct = default)
+        => DownloadAsync(url, targetFileName, progress, expectedSha256: null, ct);
+
+    /// <summary>下载到缓存目录并返回本地完整路径（支持 HTTP Range 断点续传与可选 SHA256 完整性校验）。</summary>
+    public async Task<string> DownloadAsync(
+        string url,
+        string targetFileName,
+        IProgress<DownloadProgress>? progress,
+        string? expectedSha256,
         CancellationToken ct = default)
     {
         if (string.IsNullOrWhiteSpace(url))
@@ -63,6 +73,7 @@ public sealed class DownloadService : IDownloadService
 
         var initialFileName = AssetMatcher.Sanitize(
             string.IsNullOrWhiteSpace(targetFileName) ? AssetMatcher.FileNameFromUrl(url) : targetFileName);
+        var normalizedSha256 = NormalizeSha256(expectedSha256);
 
         Exception? lastError = null;
 
@@ -71,17 +82,22 @@ public sealed class DownloadService : IDownloadService
             progress?.Report(new DownloadProgress
             {
                 Fraction = 0,
-                Message = attempt == 1 ? "正在连接下载服务器…" : $"网络无响应，正在重试（第 {attempt}/{MaxAttempts} 次）…",
+                Message = attempt == 1 ? "正在连接下载服务器…" : $"网络无响应，正在断点重试（第 {attempt}/{MaxAttempts} 次）…",
             });
 
             try
             {
-                return await DownloadOnceAsync(uri, directory, initialFileName, progress, ct).ConfigureAwait(false);
+                return await DownloadOnceAsync(uri, directory, initialFileName, normalizedSha256, progress, ct).ConfigureAwait(false);
             }
             catch (DownloadRejectedException)
             {
                 // 地址被拒（签名过期等）：交给上层重新解析新地址，不在下载层重试
                 throw;
+            }
+            catch (InvalidDataException ex)
+            {
+                // SHA256 校验失败：不盲目重试，直接提示用户
+                throw new InvalidOperationException(ex.Message, ex);
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested)
             {
@@ -134,14 +150,34 @@ public sealed class DownloadService : IDownloadService
         return request;
     }
 
-    /// <summary>单次下载尝试：连接超时 + 停滞检测 + 流式写盘。</summary>
+    /// <summary>单次下载尝试：连接超时 + HTTP Range 断点续传 + 停滞检测 + 流式写盘 + 可选 SHA256 校验。</summary>
     private async Task<string> DownloadOnceAsync(
         Uri uri,
         string directory,
         string initialFileName,
+        string? expectedSha256,
         IProgress<DownloadProgress>? progress,
         CancellationToken ct)
     {
+        var initialDest = Path.Combine(directory, initialFileName);
+        var initialPartPath = initialDest + ".part";
+        long resumeFrom = 0;
+        if (File.Exists(initialPartPath))
+        {
+            try
+            {
+                var partLen = new FileInfo(initialPartPath).Length;
+                if (partLen > 0)
+                {
+                    resumeFrom = partLen;
+                }
+            }
+            catch (IOException)
+            {
+                resumeFrom = 0;
+            }
+        }
+
         // 这个 CTS 负责"连接超时 / 停滞超时"；每次收到数据都会把 CancelAfter 重置成 StallTimeout
         using var stallCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         stallCts.CancelAfter(ConnectTimeout);
@@ -150,6 +186,11 @@ public sealed class DownloadService : IDownloadService
         try
         {
             using var request = CreateDownloadRequest(uri);
+            if (resumeFrom > 0)
+            {
+                request.Headers.Range = new RangeHeaderValue(resumeFrom, null);
+            }
+
             response = await _factory.DownloadClient
                 .SendAsync(request, HttpCompletionOption.ResponseHeadersRead, stallCts.Token)
                 .ConfigureAwait(false);
@@ -161,6 +202,18 @@ public sealed class DownloadService : IDownloadService
         catch (OperationCanceledException ex)
         {
             throw new OperationCanceledException("连接下载服务器超时（60 秒无响应）", ex);
+        }
+
+        // 416 Range Not Satisfiable：本地 .part 长度已超过远端文件，删掉旧 .part 重新从 0 拉取
+        if (response.StatusCode == HttpStatusCode.RequestedRangeNotSatisfiable && resumeFrom > 0)
+        {
+            response.Dispose();
+            TryDelete(initialPartPath);
+            resumeFrom = 0;
+            using var freshReq = CreateDownloadRequest(uri);
+            response = await _factory.DownloadClient
+                .SendAsync(freshReq, HttpCompletionOption.ResponseHeadersRead, stallCts.Token)
+                .ConfigureAwait(false);
         }
 
         using (response)
@@ -193,9 +246,15 @@ public sealed class DownloadService : IDownloadService
             }
 
             var destination = Path.Combine(directory, fileName);
-            var total = response.Content.Headers.ContentLength;
+            var isResuming = response.StatusCode == HttpStatusCode.PartialContent && resumeFrom > 0;
+            long? total = isResuming
+                ? response.Content.Headers.ContentRange?.Length
+                    ?? (response.Content.Headers.ContentLength.HasValue
+                        ? resumeFrom + response.Content.Headers.ContentLength.Value
+                        : null)
+                : response.Content.Headers.ContentLength;
 
-            // 同名且大小一致 → 直接复用
+            // 同名且大小一致 → 若有预期 SHA256 则先校验哈希，通过直接复用
             if (File.Exists(destination))
             {
                 try
@@ -203,14 +262,25 @@ public sealed class DownloadService : IDownloadService
                     var existingLength = new FileInfo(destination).Length;
                     if (existingLength > 0 && (!total.HasValue || existingLength == total.Value))
                     {
-                        progress?.Report(new DownloadProgress
+                        var hashOk = string.IsNullOrEmpty(expectedSha256)
+                            || await VerifyFileSha256Async(destination, expectedSha256, ct).ConfigureAwait(false);
+                        if (hashOk)
                         {
-                            Fraction = 1,
-                            Received = existingLength,
-                            Total = total,
-                            Message = "文件已存在，直接复用",
-                        });
-                        return destination;
+                            TryDelete(initialPartPath);
+                            progress?.Report(new DownloadProgress
+                            {
+                                Fraction = 1,
+                                Received = existingLength,
+                                Total = total,
+                                Message = string.IsNullOrEmpty(expectedSha256)
+                                    ? "文件已存在，直接复用"
+                                    : "文件已存在且 SHA256 校验通过，直接复用",
+                            });
+                            return destination;
+                        }
+
+                        AppLog.Write($"已缓存文件 SHA256 不匹配，重新下载：{destination}");
+                        TryDelete(destination);
                     }
                 }
                 catch (IOException)
@@ -225,14 +295,22 @@ public sealed class DownloadService : IDownloadService
             }
 
             var tempPath = destination + ".part";
-            TryDelete(tempPath);
+            if (!isResuming)
+            {
+                resumeFrom = 0;
+                TryDelete(tempPath);
+            }
+            else if (!string.Equals(initialPartPath, tempPath, StringComparison.OrdinalIgnoreCase) && File.Exists(initialPartPath))
+            {
+                File.Move(initialPartPath, tempPath, overwrite: true);
+            }
 
             progress?.Report(new DownloadProgress
             {
-                Fraction = 0,
-                Received = 0,
+                Fraction = total is > 0 && resumeFrom > 0 ? Math.Clamp((double)resumeFrom / total.Value, 0d, 1d) : 0,
+                Received = resumeFrom,
                 Total = total,
-                Message = "开始下载…",
+                Message = isResuming ? $"断点续传中（已下载 {FormatSize(resumeFrom)}）…" : "开始下载…",
             });
 
             try
@@ -240,16 +318,18 @@ public sealed class DownloadService : IDownloadService
                 await using var source = await response.Content.ReadAsStreamAsync(stallCts.Token).ConfigureAwait(false);
                 await using var target = new FileStream(
                     tempPath,
-                    FileMode.Create,
+                    isResuming ? FileMode.Append : FileMode.Create,
                     FileAccess.Write,
                     FileShare.None,
                     BufferSize,
                     useAsync: true);
 
                 var buffer = new byte[BufferSize];
-                long received = 0;
+                long received = resumeFrom;
+                long sessionBytes = 0;
                 var bytesSinceReport = 0;
-                var lastReport = Stopwatch.GetTimestamp();
+                var sessionStart = Stopwatch.GetTimestamp();
+                var lastReport = sessionStart;
 
                 // 重置成"停滞超时"：60 秒收不到数据就取消
                 stallCts.CancelAfter(StallTimeout);
@@ -277,6 +357,7 @@ public sealed class DownloadService : IDownloadService
 
                     await target.WriteAsync(buffer.AsMemory(0, read), ct).ConfigureAwait(false);
                     received += read;
+                    sessionBytes += read;
                     bytesSinceReport += read;
 
                     // 有数据就重置停滞计时
@@ -285,7 +366,9 @@ public sealed class DownloadService : IDownloadService
                     var elapsed = Stopwatch.GetElapsedTime(lastReport);
                     if (elapsed >= ReportInterval || bytesSinceReport >= ReportBytes)
                     {
-                        Report(progress, received, total, fileName);
+                        var totalSec = Stopwatch.GetElapsedTime(sessionStart).TotalSeconds;
+                        var bytesPerSec = totalSec > 0.2 ? sessionBytes / totalSec : 0;
+                        Report(progress, received, total, fileName, bytesPerSec);
                         bytesSinceReport = 0;
                         lastReport = Stopwatch.GetTimestamp();
                     }
@@ -294,19 +377,43 @@ public sealed class DownloadService : IDownloadService
                 await target.FlushAsync(ct).ConfigureAwait(false);
                 await target.DisposeAsync().ConfigureAwait(false);
 
+                if (!string.IsNullOrEmpty(expectedSha256))
+                {
+                    progress?.Report(new DownloadProgress
+                    {
+                        Fraction = 1,
+                        Received = received,
+                        Total = total ?? received,
+                        Message = $"正在校验 {fileName} 的 SHA256…",
+                    });
+
+                    var actualSha256 = await ComputeFileSha256Async(tempPath, ct).ConfigureAwait(false);
+                    if (!string.Equals(actualSha256, expectedSha256, StringComparison.OrdinalIgnoreCase))
+                    {
+                        TryDelete(tempPath);
+                        AppLog.Write($"SHA256 校验失败：{fileName}，预期 {expectedSha256}，实际 {actualSha256}");
+                        throw new InvalidDataException(
+                            $"安装包「{fileName}」SHA256 校验失败，文件可能已损坏或与官方清单不一致，已自动清理。");
+                    }
+                }
+
                 if (File.Exists(destination))
                 {
                     File.Delete(destination);
                 }
 
                 File.Move(tempPath, destination);
-                Report(progress, received, total ?? received, fileName);
-                AppLog.Write($"下载完成：{destination}（{received} 字节）");
+                Report(progress, received, total ?? received, fileName, 0);
+                AppLog.Write($"下载完成：{destination}（{received} 字节{(string.IsNullOrEmpty(expectedSha256) ? "" : "，SHA256 校验通过")}）");
                 return destination;
+            }
+            catch (InvalidDataException)
+            {
+                throw;
             }
             catch (OperationCanceledException)
             {
-                TryDelete(tempPath);
+                // 保留 .part 文件以便下次 HTTP Range 断点续传
                 throw;
             }
             catch (UnauthorizedAccessException ex)
@@ -317,14 +424,42 @@ public sealed class DownloadService : IDownloadService
             }
             catch (IOException ex)
             {
-                TryDelete(tempPath);
                 AppLog.Write($"写入下载文件失败：{tempPath}", ex);
                 throw new InvalidOperationException($"下载失败：无法写入文件「{destination}」，请检查磁盘空间或文件是否被占用", ex);
             }
         }
     }
 
-    private static void Report(IProgress<DownloadProgress>? progress, long received, long? total, string fileName)
+    internal static string? NormalizeSha256(string? sha256)
+    {
+        if (string.IsNullOrWhiteSpace(sha256))
+        {
+            return null;
+        }
+
+        var trimmed = sha256.Trim();
+        if (trimmed.StartsWith("sha256:", StringComparison.OrdinalIgnoreCase))
+        {
+            trimmed = trimmed["sha256:".Length..].Trim();
+        }
+
+        return trimmed.Length == 64 && trimmed.All(Uri.IsHexDigit) ? trimmed.ToLowerInvariant() : null;
+    }
+
+    internal static async Task<string> ComputeFileSha256Async(string path, CancellationToken ct)
+    {
+        await using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, BufferSize, useAsync: true);
+        var hash = await SHA256.HashDataAsync(stream, ct).ConfigureAwait(false);
+        return Convert.ToHexString(hash).ToLowerInvariant();
+    }
+
+    private static async Task<bool> VerifyFileSha256Async(string path, string expectedSha256, CancellationToken ct)
+    {
+        var actual = await ComputeFileSha256Async(path, ct).ConfigureAwait(false);
+        return string.Equals(actual, expectedSha256, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static void Report(IProgress<DownloadProgress>? progress, long received, long? total, string fileName, double bytesPerSec)
     {
         if (progress is null)
         {
@@ -332,9 +467,10 @@ public sealed class DownloadService : IDownloadService
         }
 
         var fraction = total is > 0 ? Math.Clamp((double)received / total.Value, 0d, 1d) : -1d;
+        var speedSuffix = bytesPerSec >= 1024 ? $"  ·  {FormatSize((long)bytesPerSec)}/s" : string.Empty;
         var message = total is > 0
-            ? $"{fileName}  {FormatSize(received)} / {FormatSize(total.Value)}"
-            : $"{fileName}  {FormatSize(received)}";
+            ? $"{fileName}  {FormatSize(received)} / {FormatSize(total.Value)}{speedSuffix}"
+            : $"{fileName}  {FormatSize(received)}{speedSuffix}";
         progress.Report(new DownloadProgress
         {
             Fraction = fraction < 0 ? 0 : fraction,

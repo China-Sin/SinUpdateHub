@@ -437,8 +437,12 @@ public sealed class EntryViewModel : ObservableObject
         }
     }
 
+    /// <summary>本次检查结果里附带的安装包 SHA256（来自 WinGet 清单或 GitHub Release Asset digest）。</summary>
+    public string? ExpectedAssetSha256 { get; set; }
+
     public void ApplyCheckResult(CheckResult result)
     {
+        ExpectedAssetSha256 = result.Update?.AssetSha256;
         UpdateChecker.Apply(Entry, result);
         RefreshFromEntry();
         SetState(result.State);

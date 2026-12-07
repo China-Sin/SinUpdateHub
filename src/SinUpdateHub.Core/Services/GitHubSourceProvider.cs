@@ -60,7 +60,7 @@ public sealed class GitHubSourceProvider : IUpdateSourceProvider
         var repoName = repo.Value.Repo;
         var settings = _settings();
         var includePrerelease = settings.IncludePrerelease;
-        var hasToken = !string.IsNullOrWhiteSpace(settings.GitHubToken);
+        var hasToken = NetworkClientFactory.NormalizeGitHubToken(settings.GitHubToken).Length > 0;
         var cacheKey = string.Join(
             '|',
             owner + "/" + repoName,
@@ -75,7 +75,7 @@ public sealed class GitHubSourceProvider : IUpdateSourceProvider
         }
 
         var client = _factory.Client;
-        var release = await FetchReleaseAsync(client, owner, repoName, includePrerelease, ct).ConfigureAwait(false);
+        var release = await FetchReleaseAsync(client, owner, repoName, includePrerelease, hasToken, ct).ConfigureAwait(false);
 
         var version = VersionComparer.Normalize(release.TagName);
         if (string.IsNullOrWhiteSpace(version))
@@ -103,6 +103,7 @@ public sealed class GitHubSourceProvider : IUpdateSourceProvider
                     Url = downloadUrl,
                     Size = a.Size,
                     ContentType = a.ContentType,
+                    Sha256 = ExtractSha256Digest(a.Digest),
                 };
             })
             .ToList();
@@ -124,6 +125,7 @@ public sealed class GitHubSourceProvider : IUpdateSourceProvider
             DownloadUrl = best?.Url,
             AssetName = best?.Name,
             AssetSize = best?.Size,
+            AssetSha256 = best?.Sha256,
             ReleasePageUrl = release.HtmlUrl,
             ReleaseNotes = Truncate(release.Body, ReleaseNotesLimit),
             PublishedAt = release.PublishedAt,
@@ -149,6 +151,7 @@ public sealed class GitHubSourceProvider : IUpdateSourceProvider
         string owner,
         string repoName,
         bool includePrerelease,
+        bool hasToken,
         CancellationToken ct)
     {
         if (!includePrerelease)
@@ -157,7 +160,7 @@ public sealed class GitHubSourceProvider : IUpdateSourceProvider
             using var latestResponse = await client.GetAsync(latestUrl, ct).ConfigureAwait(false);
             if (latestResponse.StatusCode != HttpStatusCode.NotFound)
             {
-                await EnsureSuccessAsync(latestResponse, ct).ConfigureAwait(false);
+                await EnsureSuccessAsync(latestResponse, hasToken, ct).ConfigureAwait(false);
                 return await DeserializeAsync<ReleaseDto>(latestResponse, ct).ConfigureAwait(false)
                        ?? throw new UpdateSourceException("GitHub 返回内容无法解析，请稍后重试");
             }
@@ -173,7 +176,7 @@ public sealed class GitHubSourceProvider : IUpdateSourceProvider
             throw new UpdateSourceException("该仓库不存在或没有发布（Releases）");
         }
 
-        await EnsureSuccessAsync(listResponse, ct).ConfigureAwait(false);
+        await EnsureSuccessAsync(listResponse, hasToken, ct).ConfigureAwait(false);
         var releases = await DeserializeAsync<List<ReleaseDto>>(listResponse, ct).ConfigureAwait(false);
         if (releases is null || releases.Count == 0)
         {
@@ -196,7 +199,7 @@ public sealed class GitHubSourceProvider : IUpdateSourceProvider
     }
 
     /// <summary>非成功状态统一转成中文可操作提示（含限流恢复时间）。</summary>
-    private static async Task EnsureSuccessAsync(HttpResponseMessage response, CancellationToken ct)
+    private static async Task EnsureSuccessAsync(HttpResponseMessage response, bool hasToken, CancellationToken ct)
     {
         if (response.IsSuccessStatusCode)
         {
@@ -204,9 +207,14 @@ public sealed class GitHubSourceProvider : IUpdateSourceProvider
         }
 
         var code = (int)response.StatusCode;
+        if (response.StatusCode == HttpStatusCode.Unauthorized)
+        {
+            throw new UpdateSourceException("GitHub Token 无效或已过期（HTTP 401），请在设置里重新生成并验证 Token");
+        }
+
         if (response.StatusCode == HttpStatusCode.Forbidden || response.StatusCode == (HttpStatusCode)429)
         {
-            throw new UpdateSourceException(DescribeForbidden(response));
+            throw new UpdateSourceException(DescribeForbidden(response, hasToken));
         }
 
         if (response.StatusCode == HttpStatusCode.NotFound)
@@ -221,7 +229,7 @@ public sealed class GitHubSourceProvider : IUpdateSourceProvider
     }
 
     /// <summary>区分"限流"与"私有仓库/被拒绝"两种 403，并给出恢复时间。</summary>
-    private static string DescribeForbidden(HttpResponseMessage response)
+    private static string DescribeForbidden(HttpResponseMessage response, bool hasToken)
     {
         var remaining = ReadHeaderLong(response, "X-RateLimit-Remaining");
         var reset = ReadHeaderLong(response, "X-RateLimit-Reset");
@@ -233,14 +241,18 @@ public sealed class GitHubSourceProvider : IUpdateSourceProvider
             return "GitHub 拒绝访问（HTTP 403）：仓库可能是私有的，或当前网络被 GitHub 限制，请稍后再试";
         }
 
+        var hint = hasToken
+            ? "当前 GitHub Token 额度已耗尽，请稍后再试"
+            : "可在设置里填 GitHub Token 并点「验证」提升到 5000 次/小时";
+
         if (reset is long seconds)
         {
             var resetAt = DateTimeOffset.FromUnixTimeSeconds(seconds).ToLocalTime();
             var minutes = Math.Max(1, (int)Math.Ceiling((resetAt - DateTimeOffset.Now).TotalMinutes));
-            return $"GitHub API 限流，恢复时间 {resetAt:HH:mm}（约 {minutes} 分钟后）。可在设置里填 GitHub Token 提升到 5000 次/小时";
+            return $"GitHub API 限流，恢复时间 {resetAt:HH:mm}（约 {minutes} 分钟后）。{hint}";
         }
 
-        return "GitHub API 限流，可在设置里填 GitHub Token 提升到 5000 次/小时，或稍后再试";
+        return $"GitHub API 限流，{hint}，或稍后再试";
     }
 
     private static long? ReadHeaderLong(HttpResponseMessage response, string name)
@@ -303,6 +315,23 @@ public sealed class GitHubSourceProvider : IUpdateSourceProvider
         return false;
     }
 
+    private static string? ExtractSha256Digest(string? digest)
+    {
+        if (string.IsNullOrWhiteSpace(digest))
+        {
+            return null;
+        }
+
+        var trimmed = digest.Trim();
+        const string prefix = "sha256:";
+        if (trimmed.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+        {
+            trimmed = trimmed[prefix.Length..].Trim();
+        }
+
+        return trimmed.Length == 64 && trimmed.All(Uri.IsHexDigit) ? trimmed.ToLowerInvariant() : null;
+    }
+
     /// <summary>返回副本，避免调用方（界面改选下载文件）污染缓存。</summary>
     private static AvailableUpdate CloneUpdate(AvailableUpdate source) => new()
     {
@@ -310,12 +339,13 @@ public sealed class GitHubSourceProvider : IUpdateSourceProvider
         DownloadUrl = source.DownloadUrl,
         AssetName = source.AssetName,
         AssetSize = source.AssetSize,
+        AssetSha256 = source.AssetSha256,
         ReleasePageUrl = source.ReleasePageUrl,
         ReleaseNotes = source.ReleaseNotes,
         PublishedAt = source.PublishedAt,
         Advisory = source.Advisory,
         Candidates = source.Candidates
-            .Select(c => new AssetCandidate { Name = c.Name, Url = c.Url, Size = c.Size, ContentType = c.ContentType })
+            .Select(c => new AssetCandidate { Name = c.Name, Url = c.Url, Size = c.Size, ContentType = c.ContentType, Sha256 = c.Sha256 })
             .ToList(),
     };
 
@@ -363,5 +393,8 @@ public sealed class GitHubSourceProvider : IUpdateSourceProvider
 
         [JsonPropertyName("content_type")]
         public string? ContentType { get; set; }
+
+        [JsonPropertyName("digest")]
+        public string? Digest { get; set; }
     }
 }

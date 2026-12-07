@@ -64,6 +64,15 @@ public interface IDownloadService
         string targetFileName,
         IProgress<DownloadProgress>? progress = null,
         CancellationToken ct = default);
+
+    /// <summary>下载到缓存目录并在提供 SHA256 时校验完整性，返回本地完整路径。</summary>
+    Task<string> DownloadAsync(
+        string url,
+        string targetFileName,
+        IProgress<DownloadProgress>? progress,
+        string? expectedSha256,
+        CancellationToken ct = default)
+        => DownloadAsync(url, targetFileName, progress, ct);
 }
 
 /// <summary>启动安装器。</summary>

@@ -20,7 +20,7 @@ $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
 $project = Join-Path $root 'src\SinUpdateHub.App\SinUpdateHub.App.csproj'
 $outDir = Join-Path $root 'dist'
-$deliverDir = Join-Path $root '04-交付物'
+$deliverDir = Join-Path (Split-Path $root -Parent) '交付目录'
 
 Write-Host "==> 发布 $project" -ForegroundColor Cyan
 Write-Host "    配置=$Configuration  运行时=$Runtime  自包含=$(-not $FrameworkDependent)"

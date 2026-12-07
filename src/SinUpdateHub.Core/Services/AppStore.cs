@@ -1,3 +1,4 @@
+using System.IO.Compression;
 using System.Text;
 using System.Text.Json;
 using SinUpdateHub.Core.Abstractions;
@@ -21,6 +22,15 @@ public sealed class AppStore : IAppStore
     /// <inheritdoc />
     public string FilePath { get; }
 
+    /// <summary>本地滚动快照目录（默认与 data.json 同级的 local-backups/）。</summary>
+    public string LocalBackupDirectory => Path.Combine(Path.GetDirectoryName(FilePath) ?? AppPaths.Root, "local-backups");
+
+    /// <summary>本地滚动快照最多保留份数（默认 5 份；0 = 不写滚动快照）。</summary>
+    public int MaxLocalSnapshots { get; set; } = 5;
+
+    /// <summary>两次本地滚动快照的最小时间间隔（默认 5 分钟，避免高频编辑刷爆历史点）。</summary>
+    public TimeSpan LocalSnapshotMinInterval { get; set; } = TimeSpan.FromMinutes(5);
+
     /// <param name="filePath">清单路径；null/空 = <see cref="AppPaths.DataFile"/>（测试可传临时文件）。</param>
     public AppStore(string? filePath = null)
     {
@@ -36,13 +46,23 @@ public sealed class AppStore : IAppStore
         }
     }
 
-    /// <summary>保存清单（先备份旧文件，再 tmp + 原子替换），并刷新 <see cref="AppData.UpdatedAt"/>。</summary>
+    /// <summary>保存清单（先备份旧文件与滚动快照，再 tmp + 原子替换），并刷新 <see cref="AppData.UpdatedAt"/>。</summary>
     public void Save(AppData data)
     {
         ArgumentNullException.ThrowIfNull(data);
         lock (_gate)
         {
             SaveCore(data);
+        }
+    }
+
+    /// <summary>直接将预序列化的 UTF-8 JSON 字节原子落盘（供后台异步保存使用，不阻塞 UI 线程磁盘 I/O）。</summary>
+    public void SaveUtf8Bytes(byte[] utf8Json, string? logSummary = null)
+    {
+        ArgumentNullException.ThrowIfNull(utf8Json);
+        lock (_gate)
+        {
+            WriteAtomicallyWithBackup(utf8Json, logSummary);
         }
     }
 
@@ -101,14 +121,22 @@ public sealed class AppStore : IAppStore
 
     private void SaveCore(AppData data)
     {
+        data.UpdatedAt = DateTimeOffset.Now;
+        var utf8Bytes = JsonSerializer.SerializeToUtf8Bytes(data, JsonConfig.Options);
+        var notePageCount = data.NoteSections.Sum(s => s.Pages.Count);
+        var noteSummary = data.NoteSections.Count > 0
+            ? $"，SinNote {data.NoteSections.Count} 分区 / {notePageCount} 页"
+            : string.Empty;
+        WriteAtomicallyWithBackup(utf8Bytes, $"{data.Entries.Count} 条{noteSummary}");
+    }
+
+    private void WriteAtomicallyWithBackup(byte[] utf8Bytes, string? logSummary)
+    {
         var directory = Path.GetDirectoryName(FilePath);
         if (!string.IsNullOrWhiteSpace(directory))
         {
             Directory.CreateDirectory(directory);
         }
-
-        data.UpdatedAt = DateTimeOffset.Now;
-        var json = JsonSerializer.Serialize(data, JsonConfig.Options);
 
         if (File.Exists(FilePath))
         {
@@ -121,16 +149,65 @@ public sealed class AppStore : IAppStore
                 // 备份失败不应阻止保存
                 AppLog.Write($"备份旧清单失败（继续保存）：{FilePath}", ex);
             }
+
+            TryWriteRollingSnapshot();
         }
 
         var tempPath = FilePath + ".tmp";
-        File.WriteAllText(tempPath, json, Utf8NoBom);
+        File.WriteAllBytes(tempPath, utf8Bytes);
         File.Move(tempPath, FilePath, overwrite: true);
-        var notePageCount = data.NoteSections.Sum(s => s.Pages.Count);
-        var noteSummary = data.NoteSections.Count > 0
-            ? $"，SinNote {data.NoteSections.Count} 分区 / {notePageCount} 页"
-            : string.Empty;
-        AppLog.Write($"清单已保存：{FilePath}（{data.Entries.Count} 条{noteSummary}）");
+
+        var suffix = string.IsNullOrWhiteSpace(logSummary) ? string.Empty : $"（{logSummary}）";
+        AppLog.Write($"清单已保存：{FilePath}{suffix}");
+    }
+
+    /// <summary>按时间间隔保留最多 <see cref="MaxLocalSnapshots"/> 份历史快照，防止连续异常保存覆写唯一 .bak。</summary>
+    private void TryWriteRollingSnapshot()
+    {
+        if (MaxLocalSnapshots <= 0)
+        {
+            return;
+        }
+
+        try
+        {
+            Directory.CreateDirectory(LocalBackupDirectory);
+            var existing = Directory.GetFiles(LocalBackupDirectory, "data-*.json")
+                .Select(p => new FileInfo(p))
+                .OrderByDescending(f => f.LastWriteTimeUtc)
+                .ToList();
+
+            var nowUtc = DateTime.UtcNow;
+            if (existing.Count > 0 && LocalSnapshotMinInterval > TimeSpan.Zero)
+            {
+                var elapsed = nowUtc - existing[0].LastWriteTimeUtc;
+                if (elapsed < LocalSnapshotMinInterval)
+                {
+                    return;
+                }
+            }
+
+            var stamp = DateTime.Now.ToString("yyyyMMdd-HHmmss-fff");
+            var snapshotPath = Path.Combine(LocalBackupDirectory, $"data-{stamp}.json");
+            File.Copy(FilePath, snapshotPath, overwrite: true);
+
+            existing.Insert(0, new FileInfo(snapshotPath));
+            for (var i = MaxLocalSnapshots; i < existing.Count; i++)
+            {
+                try
+                {
+                    existing[i].Delete();
+                }
+                catch
+                {
+                    // 单条清理失败不影响主流程
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            AppLog.Write("写入本地滚动快照失败（继续保存）", ex);
+        }
     }
 
     private void ExportCore(AppData data, string path)
@@ -169,7 +246,7 @@ public sealed class AppStore : IAppStore
         string json;
         try
         {
-            json = File.ReadAllText(fullPath);
+            json = ReadJsonTextMaybeGzip(fullPath);
         }
         catch (Exception ex)
         {
@@ -215,6 +292,20 @@ public sealed class AppStore : IAppStore
                 $"导入失败：{Path.GetFileName(fullPath)} 不是有效的 JSON 文件，请选择 SinUpdateHub 导出的清单或备份",
                 ex);
         }
+    }
+
+    private static string ReadJsonTextMaybeGzip(string fullPath)
+    {
+        var raw = File.ReadAllBytes(fullPath);
+        if (raw.Length >= 2 && raw[0] == 0x1F && raw[1] == 0x8B)
+        {
+            using var input = new MemoryStream(raw);
+            using var gzip = new GZipStream(input, CompressionMode.Decompress);
+            using var reader = new StreamReader(gzip, Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
+            return reader.ReadToEnd();
+        }
+
+        return Encoding.UTF8.GetString(raw).TrimStart('\uFEFF');
     }
 
     private void BackupCorruptFile()

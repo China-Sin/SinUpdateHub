@@ -81,6 +81,7 @@ internal sealed class SmokeRunner
         await TestBugFixesOfflineAsync();
         TestNotesOffline();
         await TestManualSourceProviderOfflineAsync();
+        await TestReliabilityAndOptimizationOfflineAsync();
         if (_offlineOnly)
         {
             Skip("GitHub 来源（真实网络）", "已指定 --offline");
@@ -837,6 +838,15 @@ internal sealed class SmokeRunner
                     "GitHub 公开下载链接：不附加 Token 也不附加 application/octet-stream",
                     publicDlReq.Headers.Authorization is null && publicDlReq.Headers.Accept.Count == 0,
                     $"Auth={publicDlReq.Headers.Authorization}, AcceptCount={publicDlReq.Headers.Accept.Count}");
+
+                using var prefixedReq = new HttpRequestMessage(HttpMethod.Get, "https://api.github.com/rate_limit");
+                NetworkClientFactory.ApplyGitHubHeaders(prefixedReq, $"  Bearer {secretToken}\r\n");
+                Check(
+                    "GitHub Token 规范化：自动清理换行与误粘贴的 Bearer/token 前缀",
+                    prefixedReq.Headers.Authorization?.Scheme == "Bearer"
+                    && prefixedReq.Headers.Authorization?.Parameter == secretToken
+                    && NetworkClientFactory.NormalizeGitHubToken($"token {secretToken}\n") == secretToken,
+                    $"Auth={prefixedReq.Headers.Authorization}");
             }
             finally
             {
@@ -1996,6 +2006,210 @@ internal sealed class SmokeRunner
         }
 
         return builder.ToString();
+    }
+
+    // ---------------- 12. 滚动快照 / WebDAV 内容哈希 / 断点续传与 SHA256 校验（离线） ----------------
+
+    private async Task TestReliabilityAndOptimizationOfflineAsync()
+    {
+        Section("12. 滚动快照 / 内容哈希 / 断点续传与 SHA256 校验（离线）");
+        var tempDir = Path.Combine(Path.GetTempPath(), "SinUpdateHub-OptTest-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            // 1. 本地滚动快照（最多保留 3 份） + SaveUtf8Bytes
+            var dataPath = Path.Combine(tempDir, "data.json");
+            var store = new AppStore(dataPath)
+            {
+                MaxLocalSnapshots = 3,
+                LocalSnapshotMinInterval = TimeSpan.Zero,
+            };
+
+            for (var i = 1; i <= 5; i++)
+            {
+                var d = new AppData
+                {
+                    Entries = new List<AppEntry>
+                    {
+                        new() { Id = $"e{i}", Name = $"App-{i}", Source = SourceKind.GitHub, RepoUrl = "https://github.com/a/b" },
+                    },
+                };
+                store.Save(d);
+                await Task.Delay(15);
+            }
+
+            var snapshots = Directory.Exists(store.LocalBackupDirectory)
+                ? Directory.GetFiles(store.LocalBackupDirectory, "data-*.json")
+                : Array.Empty<string>();
+            Check(
+                "AppStore 滚动快照：连续保存 5 次后自动保留最近 3 份快照与 .bak",
+                File.Exists(dataPath + ".bak") && snapshots.Length == 3,
+                $"snapshots={snapshots.Length}");
+
+            // 2. GZip (.json.gz) 透明导入
+            var rawJson = File.ReadAllBytes(dataPath);
+            var gzPath = Path.Combine(tempDir, "backup.json.gz");
+            using (var fs = File.Create(gzPath))
+            using (var gz = new GZipStream(fs, CompressionLevel.Optimal))
+            {
+                gz.Write(rawJson, 0, rawJson.Length);
+            }
+
+            var importedGz = store.Import(gzPath);
+            Check(
+                "AppStore.Import：支持透明解压导入 .json.gz 压缩备份",
+                importedGz.Entries.Count == 1 && importedGz.Entries[0].Name == "App-5",
+                $"count={importedGz.Entries.Count}");
+
+            // 3. WebDAV 内容哈希：忽略 UpdatedAt 变化，检测真实数据变更
+            var d1 = new AppData
+            {
+                UpdatedAt = DateTimeOffset.UtcNow.AddHours(-2),
+                Entries = new List<AppEntry> { new() { Id = "a1", Name = "Same", Source = SourceKind.WinGet, Package = "A.B" } },
+            };
+            var d2 = new AppData
+            {
+                UpdatedAt = DateTimeOffset.UtcNow,
+                Entries = new List<AppEntry> { new() { Id = "a1", Name = "Same", Source = SourceKind.WinGet, Package = "A.B" } },
+            };
+            var d3 = new AppData
+            {
+                UpdatedAt = DateTimeOffset.UtcNow,
+                Entries = new List<AppEntry> { new() { Id = "a1", Name = "Changed", Source = SourceKind.WinGet, Package = "A.B" } },
+            };
+
+            var h1 = WebDavBackupService.ComputeContentHash(d1);
+            var h2 = WebDavBackupService.ComputeContentHash(d2);
+            var h3 = WebDavBackupService.ComputeContentHash(d3);
+            Check(
+                "WebDavBackupService.ComputeContentHash：忽略 UpdatedAt 且准确识别内容变更",
+                h1.Length == 64 && h1 == h2 && h1 != h3,
+                $"h1==h2:{h1 == h2}, h1!=h3:{h1 != h3}");
+
+            // 4. DownloadService：HTTP Range 断点续传 + SHA256 校验（本地 loopback 模拟服务器）
+            var payload = Encoding.UTF8.GetBytes(new string('S', 4096) + "-END-PAYLOAD-" + new string('H', 4096));
+            var expectedSha256 = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(payload)).ToLowerInvariant();
+            Check(
+                "DownloadService.NormalizeSha256：规范化 sha256: 前缀与拒绝非法字符串",
+                DownloadService.NormalizeSha256("SHA256:" + expectedSha256.ToUpperInvariant()) == expectedSha256
+                && DownloadService.NormalizeSha256("not-a-hash") is null,
+                "NormalizeSha256 mismatch");
+
+            var dlDir = Path.Combine(tempDir, "dl");
+            Directory.CreateDirectory(dlDir);
+            var dlSettings = new AppSettings { ProxyMode = ProxyMode.None, DownloadDir = dlDir };
+            using var dlFactory = new NetworkClientFactory(() => dlSettings);
+            var downloader = new DownloadService(dlFactory, () => dlSettings);
+
+            var sawRangeHeader = false;
+            using var listener = new TcpListener(IPAddress.Loopback, 0);
+            listener.Start();
+            var port = ((IPEndPoint)listener.LocalEndpoint).Port;
+            using var serverCts = new CancellationTokenSource();
+            var serverTask = Task.Run(async () =>
+            {
+                while (!serverCts.IsCancellationRequested)
+                {
+                    TcpClient client;
+                    try
+                    {
+                        client = await listener.AcceptTcpClientAsync(serverCts.Token).ConfigureAwait(false);
+                    }
+                    catch
+                    {
+                        break;
+                    }
+
+                    using (client)
+                    await using (var ns = client.GetStream())
+                    {
+                        var reqBuf = new byte[4096];
+                        var read = await ns.ReadAsync(reqBuf, serverCts.Token).ConfigureAwait(false);
+                        var reqText = Encoding.ASCII.GetString(reqBuf, 0, read);
+                        long start = 0;
+                        var isPartial = false;
+                        foreach (var line in reqText.Split("\r\n"))
+                        {
+                            if (line.StartsWith("Range: bytes=", StringComparison.OrdinalIgnoreCase))
+                            {
+                                var val = line["Range: bytes=".Length..].Split('-')[0].Trim();
+                                if (long.TryParse(val, out var parsed) && parsed > 0 && parsed < payload.Length)
+                                {
+                                    start = parsed;
+                                    isPartial = true;
+                                    sawRangeHeader = true;
+                                }
+                            }
+                        }
+
+                        var slice = payload[(int)start..];
+                        var respHeader = isPartial
+                            ? $"HTTP/1.1 206 Partial Content\r\nContent-Range: bytes {start}-{payload.Length - 1}/{payload.Length}\r\nContent-Length: {slice.Length}\r\nConnection: close\r\n\r\n"
+                            : $"HTTP/1.1 200 OK\r\nContent-Length: {slice.Length}\r\nConnection: close\r\n\r\n";
+                        var hBytes = Encoding.ASCII.GetBytes(respHeader);
+                        await ns.WriteAsync(hBytes, serverCts.Token).ConfigureAwait(false);
+                        await ns.WriteAsync(slice, serverCts.Token).ConfigureAwait(false);
+                        await ns.FlushAsync(serverCts.Token).ConfigureAwait(false);
+                    }
+                }
+            });
+
+            try
+            {
+                // 预写前半截 .part，验证续传 + SHA256 通过
+                var targetName = "pkg-test.bin";
+                var partPath = Path.Combine(dlDir, targetName + ".part");
+                await File.WriteAllBytesAsync(partPath, payload[..2048]);
+
+                var savedPath = await downloader.DownloadAsync(
+                    $"http://127.0.0.1:{port}/{targetName}",
+                    targetName,
+                    progress: null,
+                    expectedSha256: "sha256:" + expectedSha256);
+
+                var finalBytes = await File.ReadAllBytesAsync(savedPath);
+                Check(
+                    "DownloadService：HTTP Range 206 断点续传并完成 SHA256 校验",
+                    sawRangeHeader && finalBytes.SequenceEqual(payload) && !File.Exists(partPath),
+                    $"sawRange={sawRangeHeader}, len={finalBytes.Length}");
+
+                // 验证错误 SHA256 会拒绝并清理 .part
+                var badName = "pkg-bad.bin";
+                var badSha = new string('0', 64);
+                var threwMismatch = false;
+                try
+                {
+                    await downloader.DownloadAsync(
+                        $"http://127.0.0.1:{port}/{badName}",
+                        badName,
+                        progress: null,
+                        expectedSha256: badSha);
+                }
+                catch (InvalidOperationException ex) when (ex.Message.Contains("SHA256", StringComparison.OrdinalIgnoreCase))
+                {
+                    threwMismatch = true;
+                }
+
+                Check(
+                    "DownloadService：SHA256 不匹配时抛出中文错误并清理损坏的 .part",
+                    threwMismatch && !File.Exists(Path.Combine(dlDir, badName)) && !File.Exists(Path.Combine(dlDir, badName + ".part")),
+                    $"threw={threwMismatch}");
+            }
+            finally
+            {
+                serverCts.Cancel();
+                listener.Stop();
+                try { await serverTask; } catch { }
+            }
+        }
+        catch (Exception ex)
+        {
+            Fail("离线可靠性与优化回归", ex.Message);
+        }
+        finally
+        {
+            TryDeleteDirectory(tempDir);
+        }
     }
 
     private static void TryDeleteDirectory(string path)

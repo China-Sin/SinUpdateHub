@@ -11,18 +11,40 @@ namespace SinUpdateHub.App;
 /// <summary>应用入口：初始化服务、全局异常保护、单实例运行。</summary>
 public partial class App : Application
 {
+    private const string SingleInstanceMutexName = "SinUpdateHub.SingleInstance";
+    private const string ActivateInstanceEventName = "SinUpdateHub.ActivateExistingInstance";
+
     private Mutex? _singleInstanceMutex;
+    private EventWaitHandle? _activateEvent;
+    private ManualResetEventSlim? _exitWaitEvent;
 
     protected override void OnStartup(StartupEventArgs e)
     {
-        // 单实例：重复启动直接激活已有窗口
-        _singleInstanceMutex = new Mutex(true, "SinUpdateHub.SingleInstance", out var createdNew);
+        // 单实例：重复启动时通过命名事件直接唤醒并置顶已有窗口
+        _singleInstanceMutex = new Mutex(true, SingleInstanceMutexName, out var createdNew);
         if (!createdNew)
         {
-            MessageBox.Show("SinUpdateHub 已经在运行了。", "SinUpdateHub", MessageBoxButton.OK, MessageBoxImage.Information);
+            var signaled = false;
+            try
+            {
+                using var existingEvent = EventWaitHandle.OpenExisting(ActivateInstanceEventName);
+                signaled = existingEvent.Set();
+            }
+            catch
+            {
+                // 已有实例尚未完成事件初始化或权限不同时回退提示
+            }
+
+            if (!signaled)
+            {
+                MessageBox.Show("SinUpdateHub 已经在运行了。", "SinUpdateHub", MessageBoxButton.OK, MessageBoxImage.Information);
+            }
+
             Shutdown();
             return;
         }
+
+        StartSingleInstanceActivationListener();
 
         // 全局异常兜底：写日志 + 弹窗，不让程序静默退出
         DispatcherUnhandledException += OnDispatcherUnhandledException;
@@ -146,8 +168,94 @@ public partial class App : Application
         e.Handled = true;
     }
 
+    private void StartSingleInstanceActivationListener()
+    {
+        try
+        {
+            _activateEvent = new EventWaitHandle(false, EventResetMode.AutoReset, ActivateInstanceEventName);
+            _exitWaitEvent = new ManualResetEventSlim(false);
+            var waitHandles = new WaitHandle[] { _activateEvent, _exitWaitEvent.WaitHandle };
+
+            var listener = new Thread(() =>
+            {
+                try
+                {
+                    while (true)
+                    {
+                        var index = WaitHandle.WaitAny(waitHandles);
+                        if (index == 1)
+                        {
+                            break;
+                        }
+
+                        Dispatcher.BeginInvoke(ActivateMainWindow);
+                    }
+                }
+                catch
+                {
+                    // 退出阶段忽略等待异常
+                }
+            })
+            {
+                IsBackground = true,
+                Name = "SinUpdateHub.SingleInstanceListener",
+            };
+            listener.Start();
+        }
+        catch (Exception ex)
+        {
+            AppLog.Write("初始化单实例唤醒监听失败", ex);
+        }
+    }
+
+    private void ActivateMainWindow()
+    {
+        var window = MainWindow;
+        if (window is null)
+        {
+            return;
+        }
+
+        if (!window.IsVisible)
+        {
+            window.Show();
+        }
+
+        if (window.WindowState == WindowState.Minimized)
+        {
+            window.WindowState = WindowState.Normal;
+        }
+
+        window.Activate();
+        if (!window.Topmost)
+        {
+            window.Topmost = true;
+            window.Topmost = false;
+        }
+        window.Focus();
+    }
+
     protected override void OnExit(ExitEventArgs e)
     {
+        try
+        {
+            _exitWaitEvent?.Set();
+        }
+        catch
+        {
+            // ignore
+        }
+
+        try
+        {
+            _activateEvent?.Dispose();
+            _exitWaitEvent?.Dispose();
+        }
+        catch
+        {
+            // ignore
+        }
+
         try
         {
             _singleInstanceMutex?.ReleaseMutex();
@@ -158,6 +266,15 @@ public partial class App : Application
         }
 
         _singleInstanceMutex?.Dispose();
+        try
+        {
+            AppServices.Current?.FlushPendingSave();
+        }
+        catch
+        {
+            // ignore
+        }
+
         try
         {
             AppServices.Current?.Network?.Dispose();

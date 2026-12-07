@@ -7,6 +7,7 @@ public sealed class AssetCandidate
     public string Url { get; set; } = string.Empty;
     public long? Size { get; set; }
     public string? ContentType { get; set; }
+    public string? Sha256 { get; set; }
 
     public override string ToString() => Name;
 }
@@ -24,6 +25,9 @@ public sealed class AvailableUpdate
     public string? AssetName { get; set; }
 
     public long? AssetSize { get; set; }
+
+    /// <summary>安装包的预期 SHA256（来自 WinGet 清单或 GitHub Release Asset digest）。</summary>
+    public string? AssetSha256 { get; set; }
 
     /// <summary>发布页 / 清单页。</summary>
     public string? ReleasePageUrl { get; set; }

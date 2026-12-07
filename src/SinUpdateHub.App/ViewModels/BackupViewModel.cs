@@ -267,11 +267,27 @@ public sealed class BackupViewModel : ObservableObject
         try
         {
             BeforeBackup?.Invoke();
+            var contentHash = WebDavBackupService.ComputeContentHash(_services.Data);
+            if (_services.Settings.LastBackupAt is not null
+                && !string.IsNullOrWhiteSpace(_services.Settings.LastAutoBackupHash)
+                && string.Equals(contentHash, _services.Settings.LastAutoBackupHash, StringComparison.OrdinalIgnoreCase))
+            {
+                _services.Settings.LastBackupAt = DateTimeOffset.Now;
+                _services.SaveSettings();
+                RefreshSummaryTexts();
+                var skipSummary = $"数据无变化，已跳过本次自动备份（{DateTime.Now:HH:mm}）";
+                StatusMessage = skipSummary;
+                AppLog.Write("WebDAV 自动定时备份已跳过：数据自上次备份后无变化");
+                AutoBackupCompleted?.Invoke(skipSummary);
+                return true;
+            }
+
             _services.SaveData();
             var result = await _services.WebDav.UploadAsync(_services.Settings, _services.Data);
             if (result.Ok)
             {
                 _services.Settings.LastBackupAt = DateTimeOffset.Now;
+                _services.Settings.LastAutoBackupHash = contentHash;
                 _services.SaveSettings();
                 RefreshSummaryTexts();
                 var summary = $"已自动备份到 WebDAV（{DateTime.Now:HH:mm}）";
@@ -348,11 +364,13 @@ public sealed class BackupViewModel : ObservableObject
         {
             BeforeBackup?.Invoke();
             _services.SaveData();
+            var contentHash = WebDavBackupService.ComputeContentHash(_services.Data);
             var result = await _services.WebDav.UploadAsync(_services.Settings, _services.Data);
             StatusMessage = result.Message;
             if (result.Ok)
             {
                 _services.Settings.LastBackupAt = DateTimeOffset.Now;
+                _services.Settings.LastAutoBackupHash = contentHash;
                 _services.SaveSettings();
                 RefreshSummaryTexts();
                 StatusMessage += $"（已清理 {result.PrunedCount} 个旧备份）";

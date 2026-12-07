@@ -55,6 +55,9 @@ public sealed class AppSettings
     public DateTimeOffset? LastBackupAt { get; set; }
     public DateTimeOffset? LastRestoreAt { get; set; }
 
+    /// <summary>上次成功备份到 WebDAV 时的数据内容哈希（用于自动定时备份无变更跳过）。</summary>
+    public string LastAutoBackupHash { get; set; } = string.Empty;
+
     /// <summary>是否已填全 WebDAV 地址、账号与密码。</summary>
     [System.Text.Json.Serialization.JsonIgnore]
     public bool IsWebDavConfigured =>

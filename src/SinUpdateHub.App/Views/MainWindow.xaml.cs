@@ -147,6 +147,7 @@ public partial class MainWindow : Window
             s.LastMainPage = _viewModel.CurrentPage.ToString();
             s.LastNoteSectionId = _viewModel.NotesPage.SelectedSection?.Id ?? string.Empty;
             s.LastNotePageId = _viewModel.NotesPage.SelectedPage?.Id ?? string.Empty;
+            _services.FlushPendingSave();
             _services.SaveSettings();
         }
         catch

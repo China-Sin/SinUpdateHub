@@ -33,10 +33,11 @@ public sealed class NetworkClientFactory : IDisposable
     public HttpClient GetClient(TimeSpan timeout)
     {
         var settings = _settingsAccessor();
+        var normalizedToken = NormalizeGitHubToken(settings.GitHubToken);
         var settingsSignature = string.Join('|',
             settings.ProxyMode,
             settings.ProxyUrl,
-            settings.GitHubToken);
+            normalizedToken);
 
         lock (_gate)
         {
@@ -79,7 +80,8 @@ public sealed class NetworkClientFactory : IDisposable
         handler.AllowAutoRedirect = true;
         handler.MaxAutomaticRedirections = 10;
 
-        var authHandler = new GitHubAuthHandler(handler, settings.GitHubToken);
+        var normalizedToken = NormalizeGitHubToken(settings.GitHubToken);
+        var authHandler = new GitHubAuthHandler(handler, normalizedToken);
         var client = new HttpClient(authHandler, disposeHandler: true)
         {
             Timeout = timeout,
@@ -87,8 +89,33 @@ public sealed class NetworkClientFactory : IDisposable
 
         client.DefaultRequestHeaders.UserAgent.ParseAdd(UserAgent);
 
-        AppLog.Write($"HTTP 客户端就绪（代理：{proxyDescription}，超时：{timeout.TotalSeconds:0}s）");
+        var tokenLabel = normalizedToken.Length > 0 ? "已配置" : "未配置";
+        AppLog.Write($"HTTP 客户端就绪（代理：{proxyDescription}，超时：{timeout.TotalSeconds:0}s，GitHub Token：{tokenLabel}）");
         return client;
+    }
+
+    /// <summary>规范化 GitHub Token：去掉空白/换行，并兼容去掉误粘贴的 Bearer/token 前缀。</summary>
+    public static string NormalizeGitHubToken(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw))
+        {
+            return string.Empty;
+        }
+
+        var token = raw.Replace("\r", string.Empty, StringComparison.Ordinal)
+            .Replace("\n", string.Empty, StringComparison.Ordinal)
+            .Trim();
+
+        if (token.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase))
+        {
+            token = token["Bearer ".Length..].Trim();
+        }
+        else if (token.StartsWith("token ", StringComparison.OrdinalIgnoreCase))
+        {
+            token = token["token ".Length..].Trim();
+        }
+
+        return token;
     }
 
     /// <summary>仅在请求 https://api.github.com 时附加 GitHub API 请求头与 Token，避免泄漏给第三方服务器。</summary>
@@ -111,9 +138,10 @@ public sealed class NetworkClientFactory : IDisposable
             request.Headers.TryAddWithoutValidation("X-GitHub-Api-Version", "2022-11-28");
         }
 
-        if (!string.IsNullOrWhiteSpace(token) && request.Headers.Authorization is null)
+        var normalized = NormalizeGitHubToken(token);
+        if (normalized.Length > 0 && request.Headers.Authorization is null)
         {
-            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token.Trim());
+            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", normalized);
         }
     }
 

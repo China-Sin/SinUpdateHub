@@ -1,6 +1,8 @@
 using System.Globalization;
+using System.IO.Compression;
 using System.Net;
 using System.Net.Http.Headers;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Xml;
@@ -99,6 +101,24 @@ public sealed class WebDavBackupService : IWebDavBackupService
             AppLog.Write("WebDAV 连接测试异常", ex);
             return Fail($"WebDAV 检查失败：{ex.Message}");
         }
+    }
+
+    /// <summary>
+    /// 计算数据实质内容的 SHA256 哈希（忽略 UpdatedAt/ExportedAt 等易变时间戳），
+    /// 供自动定时备份判断自上次备份后数据是否发生变更。
+    /// </summary>
+    public static string ComputeContentHash(AppData data)
+    {
+        ArgumentNullException.ThrowIfNull(data);
+        var payload = new
+        {
+            Entries = data.Entries ?? new List<AppEntry>(),
+            NoteSections = data.NoteSections ?? new List<NoteSection>(),
+            NoteTrash = data.NoteTrash ?? new List<NoteTrashItem>(),
+        };
+        var utf8 = JsonSerializer.SerializeToUtf8Bytes(payload, JsonConfig.Options);
+        var hash = SHA256.HashData(utf8);
+        return Convert.ToHexString(hash).ToLowerInvariant();
     }
 
     /// <summary>列出远端目录下所有 .json 备份文件，按修改时间倒序（新的在前）。</summary>
@@ -252,7 +272,19 @@ public sealed class WebDavBackupService : IWebDavBackupService
             throw new InvalidOperationException(MapStatus(response.StatusCode, "下载备份"));
         }
 
-        var text = await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+        var rawBytes = await response.Content.ReadAsByteArrayAsync(ct).ConfigureAwait(false);
+        string text;
+        if (rawBytes.Length >= 2 && rawBytes[0] == 0x1F && rawBytes[1] == 0x8B)
+        {
+            using var ms = new MemoryStream(rawBytes);
+            using var gz = new GZipStream(ms, CompressionMode.Decompress);
+            using var sr = new StreamReader(gz, Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
+            text = sr.ReadToEnd();
+        }
+        else
+        {
+            text = Encoding.UTF8.GetString(rawBytes).TrimStart('\uFEFF');
+        }
         try
         {
             using var document = JsonDocument.Parse(text);
@@ -461,7 +493,9 @@ public sealed class WebDavBackupService : IWebDavBackupService
             }
 
             var name = LastPathSegment(href);
-            if (string.IsNullOrWhiteSpace(name) || !name.EndsWith(".json", StringComparison.OrdinalIgnoreCase))
+            if (string.IsNullOrWhiteSpace(name)
+                || (!name.EndsWith(".json", StringComparison.OrdinalIgnoreCase)
+                    && !name.EndsWith(".json.gz", StringComparison.OrdinalIgnoreCase)))
             {
                 continue;
             }

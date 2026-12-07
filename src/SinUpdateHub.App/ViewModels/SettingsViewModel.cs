@@ -74,10 +74,11 @@ public sealed class SettingsViewModel : ObservableObject
         {
             var envToken = Environment.GetEnvironmentVariable("GH_TOKEN")
                            ?? Environment.GetEnvironmentVariable("GITHUB_TOKEN");
-            if (!string.IsNullOrWhiteSpace(envToken))
+            var normalizedEnvToken = NetworkClientFactory.NormalizeGitHubToken(envToken);
+            if (normalizedEnvToken.Length > 0)
             {
-                _gitHubToken = envToken.Trim();
-                _statusMessage = "已检测到系统环境变量 GITHUB_TOKEN/GH_TOKEN 并自动填入，点「保存」生效。";
+                _gitHubToken = normalizedEnvToken;
+                _statusMessage = "已检测到系统环境变量 GITHUB_TOKEN/GH_TOKEN 并自动填入，点「验证」或「保存」即刻生效。";
             }
         }
 
@@ -296,13 +297,17 @@ public sealed class SettingsViewModel : ObservableObject
 
     private void ApplyToSettings()
     {
-        _draft.ProxyMode = SelectedProxyMode.Mode;
-        _draft.ProxyUrl = ProxyUrl.Trim();
-        _draft.GitHubToken = GitHubToken.Trim();
-        _draft.IncludePrerelease = IncludePrerelease;
-        _draft.AutoCheckOnStartup = AutoCheckOnStartup;
-        _draft.RunInstallerAsAdmin = RunInstallerAsAdmin;
-        _draft.DownloadDir = DownloadDir.Trim();
+        // 基于当前最新 _services.Settings 合并本页字段，避免覆盖运行期间在其他页面修改过的 WebDAV / 百度网盘 / 笔记设置
+        var merged = _services.Settings.Clone();
+        var normalizedToken = NetworkClientFactory.NormalizeGitHubToken(GitHubToken);
+        merged.ProxyMode = SelectedProxyMode.Mode;
+        merged.ProxyUrl = ProxyUrl.Trim();
+        merged.GitHubToken = normalizedToken;
+        merged.IncludePrerelease = IncludePrerelease;
+        merged.AutoCheckOnStartup = AutoCheckOnStartup;
+        merged.RunInstallerAsAdmin = RunInstallerAsAdmin;
+        merged.DownloadDir = DownloadDir.Trim();
+        _draft = merged;
     }
 
     private async Task SaveAsync()
@@ -312,6 +317,7 @@ public sealed class SettingsViewModel : ObservableObject
         try
         {
             _services.ApplySettings(_draft);
+            _draft = _services.Settings.Clone();
             AppPaths.EnsureAll(_draft.DownloadDir);
             StatusMessage = "设置已保存。";
             SettingsSaved?.Invoke();
@@ -371,10 +377,10 @@ public sealed class SettingsViewModel : ObservableObject
         }
     }
 
-    /// <summary>验证 Token：调 /user 拿账号名 + /rate_limit 拿额度。</summary>
+    /// <summary>验证 Token：调 /user 拿账号名 + /rate_limit 拿额度；验证通过后自动保存生效。</summary>
     private async Task VerifyTokenAsync()
     {
-        var token = GitHubToken.Trim();
+        var token = NetworkClientFactory.NormalizeGitHubToken(GitHubToken);
         if (token.Length == 0)
         {
             TokenOk = false;
@@ -386,7 +392,9 @@ public sealed class SettingsViewModel : ObservableObject
         TokenStatus = "正在验证 Token…";
         try
         {
-            var probeSettings = _draft.Clone();
+            var probeSettings = _services.Settings.Clone();
+            probeSettings.ProxyMode = SelectedProxyMode.Mode;
+            probeSettings.ProxyUrl = ProxyUrl.Trim();
             probeSettings.GitHubToken = token;
             using var client = NetworkClientFactory.CreateClient(probeSettings, TimeSpan.FromSeconds(15));
 
@@ -430,10 +438,21 @@ public sealed class SettingsViewModel : ObservableObject
                     }
                 }
 
+                // 验证通过后自动持久化 Token，避免用户看到绿色「已登录」但忘了点底部「保存」导致软件列表仍匿名限流
+                var autoSavedNote = string.Empty;
+                if (!string.Equals(NetworkClientFactory.NormalizeGitHubToken(_services.Settings.GitHubToken), token, StringComparison.Ordinal))
+                {
+                    var updated = _services.Settings.Clone();
+                    updated.GitHubToken = token;
+                    _services.ApplySettings(updated);
+                    _draft = _services.Settings.Clone();
+                    autoSavedNote = "，已自动保存生效";
+                }
+
                 TokenOk = true;
                 TokenStatus = string.IsNullOrWhiteSpace(login)
-                    ? $"Token 有效{(quota.Length > 0 ? "（" + quota + "）" : string.Empty)}"
-                    : $"已登录：{login}{(quota.Length > 0 ? "（" + quota + "）" : string.Empty)}";
+                    ? $"Token 有效{(quota.Length > 0 ? "（" + quota + "）" : string.Empty)}{autoSavedNote}"
+                    : $"已登录：{login}{(quota.Length > 0 ? "（" + quota + "）" : string.Empty)}{autoSavedNote}";
             }
         }
         catch (Exception ex)
