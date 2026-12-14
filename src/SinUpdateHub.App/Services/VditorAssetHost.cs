@@ -10,8 +10,9 @@ namespace SinUpdateHub.App.Services;
 public static class VditorAssetHost
 {
     private const string EditorBundleResourceName = "SinUpdateHub.App.Assets.sinnote-tiptap.bundle.js";
+    private const string EditorFormulaResourceName = "SinUpdateHub.App.Assets.sinnote-formula.js";
     private const string EditorHtmlResourceName = "SinUpdateHub.App.Assets.sinnote-editor.html";
-    private const string StampVersion = "tiptap-2.0.0-r1";
+    private const string StampVersion = "tiptap-2.0.0-r2";
 
     public const string NoteImagesHostName = "sinnote-img.local";
 
@@ -100,18 +101,22 @@ public static class VditorAssetHost
             var root = AssetRootDir;
             var htmlPath = Path.Combine(root, "editor.html");
             var bundlePath = Path.Combine(root, "sinnote-tiptap.bundle.js");
+            var formulaPath = Path.Combine(root, "sinnote-formula.js");
             var stampFile = Path.Combine(root, ".asset-stamp");
 
             var assembly = Assembly.GetExecutingAssembly();
             using var bundleStream = assembly.GetManifestResourceStream(EditorBundleResourceName)
                 ?? throw new InvalidOperationException($"未找到内嵌资源：{EditorBundleResourceName}");
+            using var formulaStream = assembly.GetManifestResourceStream(EditorFormulaResourceName)
+                ?? throw new InvalidOperationException($"未找到内嵌资源：{EditorFormulaResourceName}");
             using var htmlStream = assembly.GetManifestResourceStream(EditorHtmlResourceName)
                 ?? throw new InvalidOperationException($"未找到内嵌资源：{EditorHtmlResourceName}");
 
-            var expectedStamp = $"{StampVersion}:{bundleStream.Length}:{htmlStream.Length}";
+            var expectedStamp = $"{StampVersion}:{bundleStream.Length}:{formulaStream.Length}:{htmlStream.Length}";
             if (File.Exists(stampFile)
                 && File.Exists(htmlPath)
-                && File.Exists(bundlePath))
+                && File.Exists(bundlePath)
+                && File.Exists(formulaPath))
             {
                 var currentStamp = File.ReadAllText(stampFile).Trim();
                 if (string.Equals(currentStamp, expectedStamp, StringComparison.Ordinal))
@@ -126,6 +131,11 @@ public static class VditorAssetHost
             using (var fs = File.Create(bundlePath))
             {
                 bundleStream.CopyTo(fs);
+            }
+
+            using (var fs = File.Create(formulaPath))
+            {
+                formulaStream.CopyTo(fs);
             }
 
             using (var reader = new StreamReader(htmlStream))

@@ -190,6 +190,113 @@
     .sinnote-tbl-sep { width: 1px; height: 15px; background: var(--border); margin: 0 2px; }
     .sinnote-tbl-dim { font-size: 11px; color: var(--text-secondary); font-family: Consolas, monospace; padding: 0 4px; }
 
+    /* 类 Excel 公式栏（嵌在表格上下文操作条右侧） */
+    .sinnote-fx-group {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      flex: 1 1 240px;
+      min-width: 210px;
+      max-width: 460px;
+    }
+    .sinnote-cell-ref {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-width: 34px;
+      height: 24px;
+      padding: 0 6px;
+      border-radius: 4px;
+      background: var(--bg-0);
+      border: 1px solid var(--border);
+      color: #79C0FF;
+      font-size: 11px;
+      font-weight: 600;
+      font-family: Consolas, monospace;
+      flex-shrink: 0;
+    }
+    .sinnote-fx-btn {
+      appearance: none;
+      background: var(--bg-2);
+      color: var(--accent);
+      border: 1px solid var(--border);
+      border-radius: 4px;
+      height: 24px;
+      padding: 0 7px;
+      font-size: 12px;
+      font-weight: 700;
+      font-style: italic;
+      font-family: Georgia, serif;
+      cursor: pointer;
+      flex-shrink: 0;
+    }
+    .sinnote-fx-btn:hover { background: #30363D; border-color: var(--accent); color: #FFFFFF; }
+    .sinnote-fx-input {
+      flex: 1;
+      min-width: 120px;
+      height: 24px;
+      padding: 0 8px;
+      border-radius: 4px;
+      background: var(--bg-0);
+      border: 1px solid var(--border);
+      color: var(--text-primary);
+      font-size: 12px;
+      font-family: "Cascadia Mono", Consolas, monospace;
+      outline: none;
+      user-select: text;
+    }
+    .sinnote-fx-input:focus { border-color: var(--accent); box-shadow: 0 0 0 2px rgba(163, 113, 247, 0.2); }
+    .sinnote-fx-input::placeholder { color: #6E7681; font-family: inherit; font-size: 11px; }
+
+    /* 函数速查浮层 */
+    .sinnote-fx-list {
+      max-height: 280px;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+    .sinnote-fx-item {
+      appearance: none;
+      width: 100%;
+      text-align: left;
+      background: var(--bg-0);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 6px 8px;
+      cursor: pointer;
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      color: var(--text-primary);
+      font-family: inherit;
+    }
+    .sinnote-fx-item:hover { background: #1C2330; border-color: var(--accent); }
+    .sinnote-fx-item-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .sinnote-fx-item-name { font-size: 12px; font-weight: 600; color: #F0F6FC; }
+    .sinnote-fx-item code {
+      font-size: 11px;
+      color: #D2A8FF;
+      background: #1C2128;
+      padding: 1px 5px;
+      border-radius: 4px;
+      font-family: Consolas, monospace;
+    }
+    .sinnote-fx-item-desc { font-size: 11px; color: var(--text-secondary); }
+    .sinnote-fx-footer {
+      margin-top: 8px;
+      padding-top: 6px;
+      border-top: 1px solid var(--border);
+      font-size: 11px;
+      color: var(--text-secondary);
+      line-height: 1.5;
+    }
+
     /* 编辑画布滚动区 */
     .editor-scroll {
       flex: 1;
@@ -357,6 +464,20 @@
     .ProseMirror table tbody tr td:not(:first-child) {
       background-color: var(--tbl-cell-bg);
       color: var(--tbl-cell-fg);
+    }
+
+    .ProseMirror td[data-formula]::before,
+    .ProseMirror th[data-formula]::before {
+      content: "";
+      position: absolute;
+      top: 0;
+      right: 0;
+      width: 0;
+      height: 0;
+      border-style: solid;
+      border-width: 0 7px 7px 0;
+      border-color: transparent var(--accent) transparent transparent;
+      pointer-events: none;
     }
 
     .ProseMirror .selectedCell::after {
@@ -593,6 +714,13 @@
       <button type="button" class="sinnote-tbl-btn danger" data-act="delTable">删表格</button>
       <span class="sinnote-tbl-sep"></span>
       <span id="table-dim" class="sinnote-tbl-dim">3 × 3</span>
+      <span class="sinnote-tbl-sep"></span>
+      <div class="sinnote-fx-group">
+        <span id="table-cell-ref" class="sinnote-cell-ref" title="当前单元格坐标">--</span>
+        <button id="table-fx-btn" type="button" class="sinnote-fx-btn" title="插入常用公式 / 查看支持的函数">fx</button>
+        <input id="table-formula-input" type="text" class="sinnote-fx-input"
+               placeholder="输入公式回车生效（如 =SUM(LEFT)、=AVERAGE(B2:G2)）" />
+      </div>
     </div>
 
     <!-- 正文编辑区 -->
@@ -640,6 +768,16 @@
     <button id="text-palette-clear" type="button" class="sinnote-pop-btn" style="width:100%;">无颜色 / 清除</button>
   </div>
 
+  <!-- Excel 公式函数速查浮层 -->
+  <div id="formula-popover" class="sinnote-popover" hidden style="width: 348px;">
+    <div class="sinnote-pop-title">表格公式（点击立即应用到当前单元格）</div>
+    <div id="formula-preset-list" class="sinnote-fx-list"></div>
+    <div class="sinnote-fx-footer">
+      <strong>提示：</strong>也可直接在单元格内输入 <code>=公式</code> 后按回车。<br />
+      <strong>更多函数：</strong>SUM / AVERAGE / COUNT / COUNTA / COUNTBLANK / MIN / MAX / MEDIAN / PRODUCT / STDEV / SUMIF / COUNTIF / AVERAGEIF / IF / IFS / AND / OR / NOT / IFERROR / ABS / ROUND / ROUNDUP / ROUNDDOWN / FLOOR / CEILING / INT / MOD / SQRT / POWER / LEN / CONCAT / LEFT / RIGHT / MID
+    </div>
+  </div>
+
   <!-- 选中文本浮动格式条 -->
   <div id="selection-bar" class="sinnote-sel-bar" hidden>
     <div class="tb-split">
@@ -676,5 +814,6 @@
   <div id="zoom-hud" class="sinnote-zoom-hud">100%</div>
 
   <script src="https://sinnote.local/sinnote-tiptap.bundle.js"></script>
+  <script src="https://sinnote.local/sinnote-formula.js"></script>
 </body>
 </html>
