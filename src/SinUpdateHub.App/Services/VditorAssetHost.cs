@@ -12,7 +12,7 @@ public static class VditorAssetHost
     private const string EditorBundleResourceName = "SinUpdateHub.App.Assets.sinnote-tiptap.bundle.js";
     private const string EditorFormulaResourceName = "SinUpdateHub.App.Assets.sinnote-formula.js";
     private const string EditorHtmlResourceName = "SinUpdateHub.App.Assets.sinnote-editor.html";
-    private const string StampVersion = "tiptap-2.0.0-r2";
+    private const string StampVersion = "tiptap-2.0.0-r3";
 
     public const string NoteImagesHostName = "sinnote-img.local";
 

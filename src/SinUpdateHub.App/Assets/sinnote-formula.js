@@ -802,7 +802,8 @@
 
   function getProseMirrorView() {
     const pm = editorContentEl && editorContentEl.querySelector('.ProseMirror');
-    return pm && pm.pmViewDesc ? pm.pmViewDesc.view : null;
+    if (pm && pm.editor && pm.editor.view) return pm.editor.view;
+    return null;
   }
 
   function getTablesInDom() {
@@ -843,28 +844,9 @@
     getFormulaMap(tableIdx, true).set(cellKey(row, col), normalized);
   }
 
-  /** 将内存中的公式标记同步到 DOM 的 data-formula 与 title 属性（供样式角标与悬停提示） */
+  /** 保持表格公式状态与 UI 同步（不直接修改 ProseMirror 托管 td 属性，避免触发 DOMObserver 重绘） */
   function syncDomFormulaAttributes() {
-    const tables = getTablesInDom();
-    tables.forEach((tbl, tIdx) => {
-      const map = tableFormulas.get(tIdx);
-      const matrix = getTableMatrix(tbl);
-      for (let r = 0; r < matrix.length; r++) {
-        for (let c = 0; c < matrix[r].length; c++) {
-          const td = matrix[r][c];
-          const f = map ? map.get(cellKey(r, c)) : null;
-          if (f) {
-            td.setAttribute('data-formula', f);
-            td.setAttribute('title', '公式: ' + f);
-          } else {
-            if (td.hasAttribute('data-formula')) td.removeAttribute('data-formula');
-            if (td.getAttribute('title') && td.getAttribute('title').startsWith('公式: ')) {
-              td.removeAttribute('title');
-            }
-          }
-        }
-      }
-    });
+    updateFormulaBarUi();
   }
 
   /** 定位当前光标所在单元格 */
@@ -1149,10 +1131,11 @@
     const formula = trimmed.startsWith('=') ? trimmed : ('=' + trimmed);
     setCellFormulaInMap(info.tableIdx, info.row, info.col, formula);
     const changed = recalculateTable(info.tableIdx, { addToHistory: true });
-    syncDomFormulaAttributes();
-    updateFormulaBarUi();
+    activeCellInfo = info;
+    if (cellRefBadgeEl) cellRefBadgeEl.textContent = cellAddress(info.row, info.col);
+    if (formulaInputEl) formulaInputEl.value = formula;
     if (!changed) {
-      notifyFormulaOnlyChanged();
+      notifyFormulaOnlyChanged(info);
     }
   }
 
@@ -1340,7 +1323,9 @@
           extractFormulasFromHtml(payload.html || '');
         }
         const res = origLoadPage.apply(this, arguments);
-        // 等 TipTap setContent 渲染完成后同步 DOM 标记并静默重算
+        // setContent 是同步的：立即同步 DOM 标记，再在下一帧兜底重算
+        syncDomFormulaAttributes();
+        updateFormulaBarUi();
         requestAnimationFrame(() => {
           syncDomFormulaAttributes();
           recalculateAllTables({ addToHistory: false });
@@ -1419,15 +1404,23 @@
       updateFormulaBarUi();
     });
 
-    // 4) 内容变动时防抖重算所有公式（支持打字、粘贴、撤销/重做）
-    const observer = new MutationObserver(() => {
+    // 4) 内容变动时防抖重算所有公式（同时监听 TipTap update 事件与 MutationObserver，支持打字、粘贴、撤销/重做）
+    function scheduleRecalc() {
       if (isRecalculating) return;
       if (pendingRecalcTimer) clearTimeout(pendingRecalcTimer);
       pendingRecalcTimer = setTimeout(() => {
         pendingRecalcTimer = null;
         detectManualOverwriteAndRecalc();
-      }, 60);
-    });
+      }, 50);
+    }
+
+    const pmElForHook = editorContentEl.querySelector('.ProseMirror');
+    if (pmElForHook && pmElForHook.editor && typeof pmElForHook.editor.on === 'function') {
+      pmElForHook.editor.on('update', scheduleRecalc);
+      pmElForHook.editor.on('selectionUpdate', updateFormulaBarUi);
+    }
+
+    const observer = new MutationObserver(scheduleRecalc);
     observer.observe(editorContentEl, {
       subtree: true,
       characterData: true,
@@ -1454,16 +1447,30 @@
 
   // fx 公式栏交互
   if (formulaInputEl) {
+    let formulaInputDirty = false;
+    let formulaInputCancelled = false;
+
     formulaInputEl.addEventListener('focus', () => {
       isFormulaInputFocused = true;
+      formulaInputDirty = false;
+      formulaInputCancelled = false;
+    });
+    formulaInputEl.addEventListener('input', () => {
+      formulaInputDirty = true;
     });
     formulaInputEl.addEventListener('blur', () => {
       isFormulaInputFocused = false;
+      if (formulaInputDirty && !formulaInputCancelled) {
+        formulaInputDirty = false;
+        applyFormulaFromBar(formulaInputEl.value);
+      }
+      formulaInputCancelled = false;
     });
     formulaInputEl.addEventListener('keydown', (e) => {
       e.stopPropagation();
       if (e.key === 'Enter') {
         e.preventDefault();
+        formulaInputDirty = false;
         applyFormulaFromBar(formulaInputEl.value);
         isFormulaInputFocused = false;
         formulaInputEl.blur();
@@ -1472,6 +1479,8 @@
         }
       } else if (e.key === 'Escape') {
         e.preventDefault();
+        formulaInputDirty = false;
+        formulaInputCancelled = true;
         isFormulaInputFocused = false;
         updateFormulaBarUi();
         formulaInputEl.blur();
