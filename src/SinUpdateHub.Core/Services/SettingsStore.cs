@@ -125,6 +125,26 @@ public sealed class SettingsStore : ISettingsStore
                 stored.AutoBackupIntervalHours = defaults.AutoBackupIntervalHours;
             }
 
+            if (!double.IsFinite(stored.WindowWidth) || stored.WindowWidth <= 0)
+            {
+                stored.WindowWidth = defaults.WindowWidth;
+            }
+
+            if (!double.IsFinite(stored.WindowHeight) || stored.WindowHeight <= 0)
+            {
+                stored.WindowHeight = defaults.WindowHeight;
+            }
+
+            if (stored.WindowLeft.HasValue && !double.IsFinite(stored.WindowLeft.Value))
+            {
+                stored.WindowLeft = null;
+            }
+
+            if (stored.WindowTop.HasValue && !double.IsFinite(stored.WindowTop.Value))
+            {
+                stored.WindowTop = null;
+            }
+
             return stored;
         }
         catch (Exception ex)
@@ -143,6 +163,26 @@ public sealed class SettingsStore : ISettingsStore
         }
 
         var stored = settings.Clone();
+        if (!double.IsFinite(stored.WindowWidth) || stored.WindowWidth <= 0)
+        {
+            stored.WindowWidth = new AppSettings().WindowWidth;
+        }
+
+        if (!double.IsFinite(stored.WindowHeight) || stored.WindowHeight <= 0)
+        {
+            stored.WindowHeight = new AppSettings().WindowHeight;
+        }
+
+        if (stored.WindowLeft.HasValue && !double.IsFinite(stored.WindowLeft.Value))
+        {
+            stored.WindowLeft = null;
+        }
+
+        if (stored.WindowTop.HasValue && !double.IsFinite(stored.WindowTop.Value))
+        {
+            stored.WindowTop = null;
+        }
+
         stored.WebDavPassword = SecretProtector.Protect(settings.WebDavPassword);
         stored.GitHubToken = SecretProtector.Protect(settings.GitHubToken);
         stored.BaiduAppKey = SecretProtector.Protect(settings.BaiduAppKey);

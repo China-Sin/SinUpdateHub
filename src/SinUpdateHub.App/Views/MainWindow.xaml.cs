@@ -16,6 +16,8 @@ public partial class MainWindow : Window
     private readonly AppServices _services;
     private readonly MainViewModel _viewModel;
     private bool _isClosingAfterFlush;
+    private bool _pendingMaximizeOnStartup;
+    private Rect _lastNormalBounds = Rect.Empty;
 
     public MainWindow()
     {
@@ -52,12 +54,44 @@ public partial class MainWindow : Window
 
         RestoreWindowState();
 
-        SourceInitialized += (_, _) => AttachMaximizedWorkAreaHook();
-        Loaded += async (_, _) => await _viewModel.InitializeAsync();
+        SourceInitialized += (_, _) =>
+        {
+            AttachMaximizedWorkAreaHook();
+            if (_pendingMaximizeOnStartup)
+            {
+                _pendingMaximizeOnStartup = false;
+                WindowState = WindowState.Maximized;
+            }
+        };
+        Loaded += async (_, _) =>
+        {
+            TrackNormalBounds();
+            await _viewModel.InitializeAsync();
+        };
         Deactivated += (_, _) => _viewModel.NotesPage.IsSearchDropdownOpen = false;
-        LocationChanged += (_, _) => _viewModel.NotesPage.IsSearchDropdownOpen = false;
-        StateChanged += (_, _) => _viewModel.NotesPage.IsSearchDropdownOpen = false;
+        LocationChanged += (_, _) =>
+        {
+            _viewModel.NotesPage.IsSearchDropdownOpen = false;
+            TrackNormalBounds();
+        };
+        SizeChanged += (_, _) => TrackNormalBounds();
+        StateChanged += (_, _) =>
+        {
+            _viewModel.NotesPage.IsSearchDropdownOpen = false;
+            TrackNormalBounds();
+        };
         PreviewKeyDown += MainWindow_PreviewKeyDown;
+        if (Application.Current is not null)
+        {
+            Application.Current.SessionEnding += OnSessionEnding;
+        }
+        Closed += (_, _) =>
+        {
+            if (Application.Current is not null)
+            {
+                Application.Current.SessionEnding -= OnSessionEnding;
+            }
+        };
         Closing += async (_, e) =>
         {
             if (_isClosingAfterFlush)
@@ -67,13 +101,14 @@ public partial class MainWindow : Window
 
             e.Cancel = true;
             _isClosingAfterFlush = true;
+            var capturedWindowState = CaptureWindowBounds();
             try
             {
                 _viewModel.NotesPage.IsSearchDropdownOpen = false;
                 await Task.WhenAny(_viewModel.NotesPage.FlushPendingSaveAsync(), Task.Delay(1500));
                 _viewModel.NotesPage.FlushPendingSave();
                 _viewModel.BaiduPanPage.CancelTransfer();
-                SaveWindowState();
+                SaveWindowState(capturedWindowState);
             }
             catch (Exception ex)
             {
@@ -114,36 +149,96 @@ public partial class MainWindow : Window
     private void RestoreWindowState()
     {
         var s = _services.Settings;
+        var (monitors, primary) = GetMonitorWorkAreasInDips();
+        var resolved = WindowPlacementHelper.Resolve(
+            s.WindowWidth,
+            s.WindowHeight,
+            s.WindowLeft,
+            s.WindowTop,
+            Width,
+            Height,
+            MinWidth,
+            MinHeight,
+            monitors,
+            primary);
 
-        // 表格式列表需要更宽的空间：旧版本保存的 1180 这类窄尺寸不再沿用，改用 XAML 默认宽度
-        if (s.WindowWidth >= 1200)
+        Width = resolved.Width;
+        Height = resolved.Height;
+
+        if (resolved.HasPosition && resolved.Left.HasValue && resolved.Top.HasValue)
         {
-            Width = s.WindowWidth;
+            WindowStartupLocation = WindowStartupLocation.Manual;
+            Left = resolved.Left.Value;
+            Top = resolved.Top.Value;
+            _lastNormalBounds = new Rect(Left, Top, Width, Height);
         }
 
-        if (s.WindowHeight >= 660)
+        // 最大化延后到 SourceInitialized（AttachMaximizedWorkAreaHook 挂载后）再应用，
+        // 避免无边框窗口启动时贴合错误显示器或遮挡任务栏。
+        _pendingMaximizeOnStartup = s.WindowMaximized;
+    }
+
+    private void TrackNormalBounds()
+    {
+        if (!IsLoaded || WindowState != WindowState.Normal)
         {
-            Height = s.WindowHeight;
+            return;
         }
 
-        if (s.WindowMaximized)
+        if (double.IsFinite(Left) && double.IsFinite(Top)
+            && double.IsFinite(Width) && double.IsFinite(Height)
+            && Width > 0 && Height > 0)
         {
-            WindowState = WindowState.Maximized;
+            _lastNormalBounds = new Rect(Left, Top, Width, Height);
         }
     }
 
-    private void SaveWindowState()
+    private (Rect Bounds, bool Maximized) CaptureWindowBounds()
+    {
+        var maximized = WindowState == WindowState.Maximized;
+        if (WindowState == WindowState.Normal
+            && double.IsFinite(Left) && double.IsFinite(Top)
+            && double.IsFinite(Width) && double.IsFinite(Height)
+            && Width > 0 && Height > 0)
+        {
+            return (new Rect(Left, Top, Width, Height), false);
+        }
+
+        var restore = RestoreBounds;
+        if (!restore.IsEmpty
+            && double.IsFinite(restore.Left) && double.IsFinite(restore.Top)
+            && double.IsFinite(restore.Width) && double.IsFinite(restore.Height)
+            && restore.Width > 0 && restore.Height > 0)
+        {
+            return (restore, maximized);
+        }
+
+        return (_lastNormalBounds, maximized);
+    }
+
+    private void OnSessionEnding(object sender, SessionEndingCancelEventArgs e)
+    {
+        SaveWindowState(CaptureWindowBounds());
+    }
+
+    private void SaveWindowState((Rect Bounds, bool Maximized)? captured = null)
     {
         try
         {
             var s = _services.Settings;
-            if (WindowState == WindowState.Normal)
+            var (bounds, maximized) = captured ?? CaptureWindowBounds();
+            if (!bounds.IsEmpty
+                && double.IsFinite(bounds.Left) && double.IsFinite(bounds.Top)
+                && double.IsFinite(bounds.Width) && double.IsFinite(bounds.Height)
+                && bounds.Width > 0 && bounds.Height > 0)
             {
-                s.WindowWidth = Width;
-                s.WindowHeight = Height;
+                s.WindowLeft = bounds.Left;
+                s.WindowTop = bounds.Top;
+                s.WindowWidth = bounds.Width;
+                s.WindowHeight = bounds.Height;
             }
 
-            s.WindowMaximized = WindowState == WindowState.Maximized;
+            s.WindowMaximized = maximized;
             s.LastMainPage = _viewModel.CurrentPage.ToString();
             s.LastNoteSectionId = _viewModel.NotesPage.SelectedSection?.Id ?? string.Empty;
             s.LastNotePageId = _viewModel.NotesPage.SelectedPage?.Id ?? string.Empty;
@@ -318,6 +413,97 @@ public partial class MainWindow : Window
 
         Marshal.StructureToPtr(mmi, lParam, fDeleteOld: true);
     }
+
+    private static (List<ScreenRect> Monitors, ScreenRect Primary) GetMonitorWorkAreasInDips()
+    {
+        var primary = new ScreenRect(
+            SystemParameters.WorkArea.Left,
+            SystemParameters.WorkArea.Top,
+            SystemParameters.WorkArea.Width,
+            SystemParameters.WorkArea.Height);
+        var monitors = new List<ScreenRect>();
+
+        try
+        {
+            const uint MONITORINFOF_PRIMARY = 0x00000001;
+            var (scaleX, scaleY) = GetSystemDpiScale();
+            EnumDisplayMonitors(
+                IntPtr.Zero,
+                IntPtr.Zero,
+                (IntPtr hMonitor, IntPtr hdcMonitor, ref RECT lprcMonitor, IntPtr dwData) =>
+                {
+                    var info = new MONITORINFO { cbSize = Marshal.SizeOf<MONITORINFO>() };
+                    if (GetMonitorInfo(hMonitor, ref info))
+                    {
+                        var work = info.rcWork;
+                        var rect = new ScreenRect(
+                            work.left / scaleX,
+                            work.top / scaleY,
+                            (work.right - work.left) / scaleX,
+                            (work.bottom - work.top) / scaleY);
+                        if (rect.IsValid)
+                        {
+                            monitors.Add(rect);
+                            if ((info.dwFlags & MONITORINFOF_PRIMARY) != 0)
+                            {
+                                primary = rect;
+                            }
+                        }
+                    }
+
+                    return true;
+                },
+                IntPtr.Zero);
+        }
+        catch
+        {
+            // 回退到 SystemParameters.WorkArea
+        }
+
+        if (monitors.Count == 0 && primary.IsValid)
+        {
+            monitors.Add(primary);
+        }
+
+        return (monitors, primary);
+    }
+
+    private static (double ScaleX, double ScaleY) GetSystemDpiScale()
+    {
+        var hdc = GetDC(IntPtr.Zero);
+        if (hdc == IntPtr.Zero)
+        {
+            return (1.0, 1.0);
+        }
+
+        try
+        {
+            const int LOGPIXELSX = 88;
+            const int LOGPIXELSY = 90;
+            var dpiX = GetDeviceCaps(hdc, LOGPIXELSX);
+            var dpiY = GetDeviceCaps(hdc, LOGPIXELSY);
+            return (dpiX > 0 ? dpiX / 96.0 : 1.0, dpiY > 0 ? dpiY / 96.0 : 1.0);
+        }
+        finally
+        {
+            _ = ReleaseDC(IntPtr.Zero, hdc);
+        }
+    }
+
+    private delegate bool MonitorEnumProc(IntPtr hMonitor, IntPtr hdcMonitor, ref RECT lprcMonitor, IntPtr dwData);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool EnumDisplayMonitors(IntPtr hdc, IntPtr lprcClip, MonitorEnumProc lpfnEnum, IntPtr dwData);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr GetDC(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    private static extern int ReleaseDC(IntPtr hWnd, IntPtr hDC);
+
+    [DllImport("gdi32.dll")]
+    private static extern int GetDeviceCaps(IntPtr hdc, int nIndex);
 
     [DllImport("user32.dll")]
     private static extern IntPtr MonitorFromWindow(IntPtr hwnd, uint dwFlags);

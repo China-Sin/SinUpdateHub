@@ -82,6 +82,7 @@ internal sealed class SmokeRunner
         TestNotesOffline();
         await TestManualSourceProviderOfflineAsync();
         await TestReliabilityAndOptimizationOfflineAsync();
+        TestWindowPlacementOffline();
         if (_offlineOnly)
         {
             Skip("GitHub 来源（真实网络）", "已指定 --offline");
@@ -2205,6 +2206,124 @@ internal sealed class SmokeRunner
         catch (Exception ex)
         {
             Fail("离线可靠性与优化回归", ex.Message);
+        }
+        finally
+        {
+            TryDeleteDirectory(tempDir);
+        }
+    }
+
+    private void TestWindowPlacementOffline()
+    {
+        Section("11. 窗口位置记忆与边界校验（离线）");
+        var tempDir = Path.Combine(Path.GetTempPath(), "SinUpdateHub-Smoke-WinPos-" + Guid.NewGuid().ToString("N")[..8]);
+        try
+        {
+            Directory.CreateDirectory(tempDir);
+            var primary = new ScreenRect(0, 0, 1920, 1040);
+            var leftMonitor = new ScreenRect(-1920, 0, 1920, 1040);
+            var dualMonitors = new[] { leftMonitor, primary };
+
+            // 1. 首次启动（无历史坐标）且旧默认 1180x780 -> 保持居中（HasPosition=false）并使用默认尺寸
+            var firstLaunch = WindowPlacementHelper.Resolve(
+                savedWidth: 1180, savedHeight: 780,
+                savedLeft: null, savedTop: null,
+                defaultWidth: 1420, defaultHeight: 840,
+                minWidth: 1120, minHeight: 640,
+                monitorWorkAreas: new[] { primary }, primaryWorkArea: primary);
+            Check("首次启动不指定固定坐标（居中）", !firstLaunch.HasPosition && firstLaunch.Left is null && firstLaunch.Top is null,
+                $"实际 HasPosition={firstLaunch.HasPosition}");
+            Check("旧窄宽度 1180 升级为默认 1420", Math.Abs(firstLaunch.Width - 1420) < 0.01 && Math.Abs(firstLaunch.Height - 780) < 0.01,
+                $"实际 {firstLaunch.Width}x{firstLaunch.Height}");
+
+            // 2. 正常主屏保存坐标 -> 像素级原样还原（含用户自定义窄宽 1150）
+            var normal = WindowPlacementHelper.Resolve(
+                savedWidth: 1150, savedHeight: 700,
+                savedLeft: 260, savedTop: 120,
+                defaultWidth: 1420, defaultHeight: 840,
+                minWidth: 1120, minHeight: 640,
+                monitorWorkAreas: new[] { primary }, primaryWorkArea: primary);
+            Check("主屏位置与尺寸精确还原",
+                normal.HasPosition
+                && normal.Left == 260 && normal.Top == 120
+                && normal.Width == 1150 && normal.Height == 700,
+                $"实际 ({normal.Left},{normal.Top}) {normal.Width}x{normal.Height}");
+
+            // 3. 左侧副屏负坐标 -> 精确还原
+            var secondary = WindowPlacementHelper.Resolve(
+                savedWidth: 1420, savedHeight: 840,
+                savedLeft: -1600, savedTop: 90,
+                defaultWidth: 1420, defaultHeight: 840,
+                minWidth: 1120, minHeight: 640,
+                monitorWorkAreas: dualMonitors, primaryWorkArea: primary);
+            Check("副屏负坐标精确还原",
+                secondary.HasPosition && secondary.Left == -1600 && secondary.Top == 90,
+                $"实际 ({secondary.Left},{secondary.Top})");
+
+            // 4. 副屏断开后仅剩主屏 -> 自动夹紧回主屏可见区域
+            var unplugged = WindowPlacementHelper.Resolve(
+                savedWidth: 1420, savedHeight: 840,
+                savedLeft: -1600, savedTop: 90,
+                defaultWidth: 1420, defaultHeight: 840,
+                minWidth: 1120, minHeight: 640,
+                monitorWorkAreas: new[] { primary }, primaryWorkArea: primary);
+            Check("副屏断开后自动回退到主屏工作区",
+                unplugged.HasPosition
+                && unplugged.Left >= primary.Left
+                && unplugged.Left + unplugged.Width <= primary.Right
+                && unplugged.Top >= primary.Top
+                && unplugged.Top + unplugged.Height <= primary.Bottom,
+                $"实际 ({unplugged.Left},{unplugged.Top}) {unplugged.Width}x{unplugged.Height}");
+
+            // 5. 标题栏跑到屏幕上方之外 -> 自动夹紧到主屏顶部可见
+            var aboveTop = WindowPlacementHelper.Resolve(
+                savedWidth: 1420, savedHeight: 840,
+                savedLeft: 100, savedTop: -200,
+                defaultWidth: 1420, defaultHeight: 840,
+                minWidth: 1120, minHeight: 640,
+                monitorWorkAreas: new[] { primary }, primaryWorkArea: primary);
+            Check("标题栏超出顶部后自动拉回可见范围",
+                aboveTop.HasPosition && aboveTop.Top >= primary.Top,
+                $"实际 Top={aboveTop.Top}");
+
+            // 6. SettingsStore 持久化往返（含负坐标 & NaN 防护）
+            var settingsPath = Path.Combine(tempDir, "settings.json");
+            var store = new SettingsStore(settingsPath);
+            store.Save(new AppSettings
+            {
+                WindowLeft = -1520.5,
+                WindowTop = 88.25,
+                WindowWidth = 1360,
+                WindowHeight = 810,
+                WindowMaximized = true,
+            });
+            var loaded = store.Load();
+            Check("SettingsStore 窗口坐标持久化往返一致",
+                loaded.WindowLeft == -1520.5
+                && loaded.WindowTop == 88.25
+                && loaded.WindowWidth == 1360
+                && loaded.WindowHeight == 810
+                && loaded.WindowMaximized,
+                $"实际 ({loaded.WindowLeft},{loaded.WindowTop}) {loaded.WindowWidth}x{loaded.WindowHeight} Max={loaded.WindowMaximized}");
+
+            store.Save(new AppSettings
+            {
+                WindowLeft = double.NaN,
+                WindowTop = double.PositiveInfinity,
+                WindowWidth = double.NaN,
+                WindowHeight = -10,
+            });
+            var sanitized = store.Load();
+            Check("SettingsStore 自动过滤非有限窗口坐标",
+                sanitized.WindowLeft is null
+                && sanitized.WindowTop is null
+                && sanitized.WindowWidth > 0
+                && sanitized.WindowHeight > 0,
+                $"实际 ({sanitized.WindowLeft},{sanitized.WindowTop}) {sanitized.WindowWidth}x{sanitized.WindowHeight}");
+        }
+        catch (Exception ex)
+        {
+            Fail("窗口位置记忆与边界校验", ex.Message);
         }
         finally
         {
