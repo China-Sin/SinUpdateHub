@@ -197,6 +197,30 @@
                                                     CommandParameter="{Binding}">
                                                 <TextBlock Text="&#xE838;" FontFamily="{StaticResource FontFamilyIcon}" FontSize="11" />
                                             </Button>
+                                            <Button Style="{StaticResource GhostButton}"
+                                                    Width="26"
+                                                    Height="26"
+                                                    MinHeight="26"
+                                                    Padding="0"
+                                                    Margin="4,0,0,0"
+                                                    ToolTip="编辑自定义规则"
+                                                    Visibility="{Binding IsCustom, Converter={StaticResource BoolToVis}}"
+                                                    Command="{Binding DataContext.EditCustomProfileCommand, RelativeSource={RelativeSource AncestorType={x:Type UserControl}}}"
+                                                    CommandParameter="{Binding}">
+                                                <TextBlock Text="&#xE70F;" FontFamily="{StaticResource FontFamilyIcon}" FontSize="11" />
+                                            </Button>
+                                            <Button Style="{StaticResource DangerGhostButton}"
+                                                    Width="26"
+                                                    Height="26"
+                                                    MinHeight="26"
+                                                    Padding="0"
+                                                    Margin="4,0,0,0"
+                                                    ToolTip="删除自定义规则"
+                                                    Visibility="{Binding IsCustom, Converter={StaticResource BoolToVis}}"
+                                                    Command="{Binding DataContext.DeleteCustomProfileCommand, RelativeSource={RelativeSource AncestorType={x:Type UserControl}}}"
+                                                    CommandParameter="{Binding}">
+                                                <TextBlock Text="&#xE74D;" FontFamily="{StaticResource FontFamilyIcon}" FontSize="11" />
+                                            </Button>
                                             <Button Style="{StaticResource SecondaryButton}"
                                                     Height="26"
                                                     MinHeight="26"
@@ -337,6 +361,18 @@
                                                     Command="{Binding DataContext.EditCustomProfileCommand, RelativeSource={RelativeSource AncestorType={x:Type UserControl}}}"
                                                     CommandParameter="{Binding}">
                                                 <TextBlock Text="&#xE70F;" FontFamily="{StaticResource FontFamilyIcon}" FontSize="11" />
+                                            </Button>
+                                            <Button Style="{StaticResource DangerGhostButton}"
+                                                    Width="26"
+                                                    Height="26"
+                                                    MinHeight="26"
+                                                    Padding="0"
+                                                    Margin="4,0,0,0"
+                                                    ToolTip="删除自定义规则"
+                                                    Visibility="{Binding IsCustom, Converter={StaticResource BoolToVis}}"
+                                                    Command="{Binding DataContext.DeleteCustomProfileCommand, RelativeSource={RelativeSource AncestorType={x:Type UserControl}}}"
+                                                    CommandParameter="{Binding}">
+                                                <TextBlock Text="&#xE74D;" FontFamily="{StaticResource FontFamilyIcon}" FontSize="11" />
                                             </Button>
                                             <Button Style="{StaticResource DangerGhostButton}"
                                                     Height="26"

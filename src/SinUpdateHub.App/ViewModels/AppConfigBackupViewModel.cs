@@ -416,6 +416,25 @@ public sealed class AppConfigBackupViewModel : ObservableObject
 
     // ---------- 页面生命周期 ----------
 
+    /// <summary>从 _services.Data 重新同步已保存清单与自定义规则（例如在「备份与恢复」恢复数据后调用）。</summary>
+    public void ReloadFromStore()
+    {
+        _savedIds.Clear();
+        foreach (var id in _services.Data.SavedConfigProfileIds ?? new List<string>())
+        {
+            if (!string.IsNullOrWhiteSpace(id))
+            {
+                _savedIds.Add(id.Trim());
+            }
+        }
+
+        ReloadProfilesFromCatalog();
+        if (_hasScannedOnce && !IsBusy)
+        {
+            _ = ScanAsync();
+        }
+    }
+
     public async Task OnNavigatedToAsync()
     {
         if (!_hasScannedOnce && !IsBusy)
@@ -875,13 +894,23 @@ public sealed class AppConfigBackupViewModel : ObservableObject
             return;
         }
 
+        var cacheDir = Path.Combine(AppPaths.ConfigBackupsDir, "remote-cache");
+        var localPath = Path.Combine(cacheDir, pkg.FileName);
+
+        // 若本地 remote-cache 已有同名且同大小的缓存包，直接复用，避免重复走网络下载
+        if (File.Exists(localPath) && pkg.Size > 0 && new FileInfo(localPath).Length == pkg.Size)
+        {
+            LoadManifestFromLocalZip(localPath);
+            StatusMessage = $"已从本地缓存预览云端备份包 {pkg.FileName}。";
+            return;
+        }
+
         IsBusy = true;
         StatusMessage = $"正在从 WebDAV 下载 {pkg.FileName}…";
         try
         {
-            var cacheDir = Path.Combine(AppPaths.ConfigBackupsDir, "remote-cache");
-            var localPath = Path.Combine(cacheDir, pkg.FileName);
             await _services.WebDav.DownloadConfigBackupAsync(_services.Settings, pkg.FileName, localPath);
+            PruneRemoteCache(cacheDir, maxKeep: 10);
             LoadManifestFromLocalZip(localPath);
             StatusMessage = $"已拉取云端备份包 {pkg.FileName}。";
         }
@@ -893,6 +922,30 @@ public sealed class AppConfigBackupViewModel : ObservableObject
         finally
         {
             IsBusy = false;
+        }
+    }
+
+    private static void PruneRemoteCache(string cacheDir, int maxKeep)
+    {
+        try
+        {
+            if (!Directory.Exists(cacheDir))
+            {
+                return;
+            }
+
+            var files = Directory.EnumerateFiles(cacheDir, "*.zip")
+                .Select(f => new FileInfo(f))
+                .OrderByDescending(f => f.LastWriteTimeUtc)
+                .ToList();
+            for (var i = maxKeep; i < files.Count; i++)
+            {
+                files[i].Delete();
+            }
+        }
+        catch
+        {
+            // ignore
         }
     }
 

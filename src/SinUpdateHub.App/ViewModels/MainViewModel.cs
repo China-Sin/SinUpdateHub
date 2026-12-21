@@ -603,6 +603,7 @@ public sealed partial class MainViewModel : ObservableObject
 
         RefreshStats();
         NotesPage.ReloadFromStore();
+        AppConfigPage.ReloadFromStore();
         BackupPage.RefreshSummaryTexts();
         RaisePropertyChanged(nameof(IsEmpty));
         (CheckAllCommand as AsyncRelayCommand)?.RaiseCanExecuteChanged();
@@ -671,6 +672,17 @@ public sealed partial class MainViewModel : ObservableObject
             catch (Exception ex)
             {
                 AppLog.Write("启动恢复百度网盘页状态失败", ex);
+            }
+        }
+        else if (CurrentPage == MainPage.AppConfig)
+        {
+            try
+            {
+                await AppConfigPage.OnNavigatedToAsync();
+            }
+            catch (Exception ex)
+            {
+                AppLog.Write("启动恢复软件配置页扫描失败", ex);
             }
         }
     }

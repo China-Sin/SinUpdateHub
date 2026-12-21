@@ -110,6 +110,7 @@ public partial class MainWindow : Window
                 _viewModel.NotesPage.IsSearchDropdownOpen = false;
                 await Task.WhenAny(_viewModel.NotesPage.FlushPendingSaveAsync(), Task.Delay(1500));
                 _viewModel.NotesPage.FlushPendingSave();
+                _services.FlushPendingSave();
                 _viewModel.BaiduPanPage.CancelTransfer();
                 SaveWindowState(capturedWindowState);
             }

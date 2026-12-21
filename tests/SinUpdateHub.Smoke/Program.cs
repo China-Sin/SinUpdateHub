@@ -2347,6 +2347,53 @@ internal sealed class SmokeRunner
             {
                 File.Delete(restoreRes.RollbackArchivePath);
             }
+
+            // 4) 回归验证：DataMergeService 合并/覆盖恢复不丢失 SavedConfigProfileIds 与 CustomConfigProfiles
+            var curData = new AppData
+            {
+                SavedConfigProfileIds = new() { "obs-studio" },
+                CustomConfigProfiles = new() { new AppConfigProfile { Id = "custom-a", Name = "CustomA" } },
+            };
+            var incOldData = new AppData
+            {
+                Entries = new() { new AppEntry { Id = "e1", Name = "App1" } },
+            };
+            var (mergedData, _) = DataMergeService.Apply(
+                curData,
+                incOldData,
+                new RestoreSelectionResult
+                {
+                    SelectedEntryIds = new HashSet<string> { "e1" },
+                    Mode = RestoreMode.Merge,
+                });
+            var (replacedByOld, _) = DataMergeService.Apply(
+                curData,
+                incOldData,
+                new RestoreSelectionResult
+                {
+                    SelectedEntryIds = new HashSet<string> { "e1" },
+                    Mode = RestoreMode.Replace,
+                });
+            Check(
+                "DataMergeService 合并与旧版覆盖恢复均不丢失软件配置清单与自定义规则",
+                mergedData.SavedConfigProfileIds.Contains("obs-studio")
+                && mergedData.CustomConfigProfiles.Any(p => p.Id == "custom-a")
+                && replacedByOld.SavedConfigProfileIds.Contains("obs-studio")
+                && replacedByOld.CustomConfigProfiles.Any(p => p.Id == "custom-a"),
+                "DataMergeService 丢失了配置清单");
+
+            // 5) 回归验证：WebDavBackupService.ComputeContentHash 感知 SavedConfigProfileIds 变更
+            var h1 = WebDavBackupService.ComputeContentHash(curData);
+            var curData2 = new AppData
+            {
+                SavedConfigProfileIds = new() { "obs-studio", "adobe-premiere-pro" },
+                CustomConfigProfiles = new() { new AppConfigProfile { Id = "custom-a", Name = "CustomA" } },
+            };
+            var h2 = WebDavBackupService.ComputeContentHash(curData2);
+            Check(
+                "WebDavBackupService.ComputeContentHash 能感知软件配置清单变更",
+                !string.Equals(h1, h2, StringComparison.Ordinal),
+                "哈希未变化");
         }
         catch (Exception ex)
         {

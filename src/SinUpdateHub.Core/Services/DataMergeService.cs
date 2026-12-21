@@ -78,14 +78,36 @@ public static class DataMergeService
         var restoredApps = pickedEntries.Count(e => !e.Source.IsDownloadSource());
         var restoredDownloads = pickedEntries.Count(e => e.Source.IsDownloadSource());
 
+        var currentCustomProfiles = (baseCurrent.CustomConfigProfiles ?? new List<AppConfigProfile>())
+            .Where(p => p is not null)
+            .Select(p => p.Clone())
+            .ToList();
+        var incomingCustomProfiles = (incoming.CustomConfigProfiles ?? new List<AppConfigProfile>())
+            .Where(p => p is not null)
+            .Select(p => p.Clone())
+            .ToList();
+        var currentSavedIds = (baseCurrent.SavedConfigProfileIds ?? new List<string>())
+            .Where(id => !string.IsNullOrWhiteSpace(id))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+        var incomingSavedIds = (incoming.SavedConfigProfileIds ?? new List<string>())
+            .Where(id => !string.IsNullOrWhiteSpace(id))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
         AppData result;
         if (selection.Mode == RestoreMode.Replace)
         {
+            // 覆盖模式下：若导入包包含配置规则/清单则采用导入包；若导入的是旧版备份（两者皆空）则保留本机现有配置，避免误清空
+            var hasIncomingConfig = incomingCustomProfiles.Count > 0 || incomingSavedIds.Count > 0;
             result = new AppData
             {
                 SchemaVersion = incoming.SchemaVersion > 0 ? incoming.SchemaVersion : 1,
                 Entries = pickedEntries,
                 NoteSections = pickedSections,
+                NoteTrash = baseCurrent.NoteTrash ?? new List<NoteTrashItem>(),
+                CustomConfigProfiles = hasIncomingConfig ? incomingCustomProfiles : currentCustomProfiles,
+                SavedConfigProfileIds = hasIncomingConfig ? incomingSavedIds : currentSavedIds,
             };
         }
         else
@@ -153,11 +175,38 @@ public static class DataMergeService
                 targetSec.UpdatedAt = DateTimeOffset.Now;
             }
 
+            // 合并软件配置自定义规则与已保存清单（同 ID 以导入更新，未冲突的全部保留）
+            var mergedCustomProfiles = new List<AppConfigProfile>(currentCustomProfiles);
+            foreach (var prof in incomingCustomProfiles)
+            {
+                var idx = mergedCustomProfiles.FindIndex(p => string.Equals(p.Id, prof.Id, StringComparison.OrdinalIgnoreCase));
+                if (idx >= 0)
+                {
+                    mergedCustomProfiles[idx] = prof;
+                }
+                else
+                {
+                    mergedCustomProfiles.Add(prof);
+                }
+            }
+
+            var mergedSavedIds = new List<string>(currentSavedIds);
+            foreach (var id in incomingSavedIds)
+            {
+                if (!mergedSavedIds.Contains(id, StringComparer.OrdinalIgnoreCase))
+                {
+                    mergedSavedIds.Add(id);
+                }
+            }
+
             result = new AppData
             {
                 SchemaVersion = Math.Max(baseCurrent.SchemaVersion, incoming.SchemaVersion),
                 Entries = mergedEntries,
                 NoteSections = mergedSections,
+                NoteTrash = baseCurrent.NoteTrash ?? new List<NoteTrashItem>(),
+                CustomConfigProfiles = mergedCustomProfiles,
+                SavedConfigProfileIds = mergedSavedIds,
             };
         }
 

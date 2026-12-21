@@ -116,6 +116,8 @@ public sealed class WebDavBackupService : IWebDavBackupService
             Entries = data.Entries ?? new List<AppEntry>(),
             NoteSections = data.NoteSections ?? new List<NoteSection>(),
             NoteTrash = data.NoteTrash ?? new List<NoteTrashItem>(),
+            CustomConfigProfiles = data.CustomConfigProfiles ?? new List<AppConfigProfile>(),
+            SavedConfigProfileIds = data.SavedConfigProfileIds ?? new List<string>(),
         };
         var utf8 = JsonSerializer.SerializeToUtf8Bytes(payload, JsonConfig.Options);
         var hash = SHA256.HashData(utf8);
@@ -285,10 +287,13 @@ public sealed class WebDavBackupService : IWebDavBackupService
                 }
             }
 
+            var pruned = await PruneConfigBackupsAsync(settings, ct).ConfigureAwait(false);
             return new BackupUploadResult
             {
                 Ok = true,
-                Message = $"已上传到 WebDAV：{fileName}",
+                Message = pruned > 0
+                    ? $"已上传到 WebDAV：{fileName}（已自动清理 {pruned} 份旧备份）"
+                    : $"已上传到 WebDAV：{fileName}",
                 File = new BackupFileInfo
                 {
                     FileName = fileName,
@@ -296,6 +301,7 @@ public sealed class WebDavBackupService : IWebDavBackupService
                     Size = fi.Length,
                     LastModified = DateTimeOffset.Now,
                 },
+                PrunedCount = pruned,
             };
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
@@ -429,6 +435,44 @@ public sealed class WebDavBackupService : IWebDavBackupService
 
     private static string BuildConfigFolderUrl(AppSettings settings)
         => BuildFolderUrl(settings) + ConfigSubFolder + "/";
+
+    /// <summary>按 KeepBackups 自动清理远端 app-configs/ 下超出保留数的旧配置包。</summary>
+    private async Task<int> PruneConfigBackupsAsync(AppSettings settings, CancellationToken ct)
+    {
+        if (settings.KeepBackups <= 0)
+        {
+            return 0;
+        }
+
+        try
+        {
+            var files = await ListConfigBackupsCoreAsync(settings, ct).ConfigureAwait(false);
+            var snapshots = files
+                .Where(f => f.FileName.StartsWith("configs-", StringComparison.OrdinalIgnoreCase)
+                            && f.FileName.EndsWith(".zip", StringComparison.OrdinalIgnoreCase))
+                .OrderByDescending(f => f.LastModified ?? DateTimeOffset.MinValue)
+                .ThenByDescending(f => f.FileName, StringComparer.OrdinalIgnoreCase)
+                .ToList();
+
+            var pruned = 0;
+            for (var i = settings.KeepBackups; i < snapshots.Count; i++)
+            {
+                await DeleteConfigBackupAsync(settings, snapshots[i].FileName, ct).ConfigureAwait(false);
+                pruned++;
+            }
+
+            return pruned;
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            AppLog.Write("清理 WebDAV 旧软件配置备份包失败（不影响本次上传）", ex);
+            return 0;
+        }
+    }
 
     // ---------------- 内部实现 ----------------
 
