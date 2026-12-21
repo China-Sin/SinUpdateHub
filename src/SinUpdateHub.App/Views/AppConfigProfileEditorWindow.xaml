@@ -1,0 +1,127 @@
+<Window x:Class="SinUpdateHub.App.Views.AppConfigProfileEditorWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="自定义软件配置备份规则"
+        Width="620"
+        Height="610"
+        MinWidth="540"
+        MinHeight="520"
+        WindowStartupLocation="CenterOwner"
+        Background="{StaticResource BrushBg0}"
+        Style="{StaticResource WindowBaseStyle}">
+
+    <Grid Margin="20">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+
+        <ScrollViewer Grid.Row="0" VerticalScrollBarVisibility="Auto">
+            <StackPanel>
+                <TextBlock Style="{StaticResource SectionHeader}" Text="自定义软件配置规则" />
+                <TextBlock Style="{StaticResource FieldHint}"
+                           Margin="0,2,0,12"
+                           Text="可添加任意便携软件或小众工具的配置目录与注册表项；选择本机目录时会自动转为 %APPDATA% / %DOCUMENTS% 等跨机路径。" />
+
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="2*" />
+                        <ColumnDefinition Width="12" />
+                        <ColumnDefinition Width="1*" />
+                    </Grid.ColumnDefinitions>
+
+                    <StackPanel Grid.Column="0">
+                        <TextBlock Style="{StaticResource FieldLabel}" Text="软件名称 *" />
+                        <TextBox x:Name="TxtName" Style="{StaticResource InputBox}" />
+                    </StackPanel>
+
+                    <StackPanel Grid.Column="2">
+                        <TextBlock Style="{StaticResource FieldLabel}" Text="分类" />
+                        <ComboBox x:Name="CmbCategory" IsEditable="True">
+                            <ComboBoxItem Content="自定义" />
+                            <ComboBoxItem Content="创作与直播" />
+                            <ComboBoxItem Content="音频与外设" />
+                            <ComboBoxItem Content="效率与工具" />
+                            <ComboBoxItem Content="网络与下载" />
+                            <ComboBoxItem Content="开发与终端" />
+                        </ComboBox>
+                    </StackPanel>
+                </Grid>
+
+                <Grid Margin="0,12,0,0">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <TextBlock Grid.Column="0" Style="{StaticResource FieldLabel}" Text="配置根目录（每行一个路径）" VerticalAlignment="Center" />
+                    <Button Grid.Column="1"
+                            Style="{StaticResource GhostButton}"
+                            Height="26"
+                            MinHeight="26"
+                            Padding="10,0"
+                            Content="浏览添加目录…"
+                            Click="BtnBrowseFolder_Click" />
+                </Grid>
+                <TextBox x:Name="TxtRoots"
+                         Style="{StaticResource InputBox}"
+                         Height="72"
+                         AcceptsReturn="True"
+                         TextWrapping="Wrap"
+                         VerticalScrollBarVisibility="Auto"
+                         VerticalContentAlignment="Top"
+                         Padding="8,6" />
+
+                <TextBlock Style="{StaticResource FieldLabel}" Text="仅包含文件通配（可选，每行一条，留空表示全部）" Margin="0,12,0,4" />
+                <TextBox x:Name="TxtInclude"
+                         Style="{StaticResource InputBox}"
+                         Height="56"
+                         AcceptsReturn="True"
+                         TextWrapping="Wrap"
+                         VerticalScrollBarVisibility="Auto"
+                         VerticalContentAlignment="Top"
+                         Padding="8,6" />
+
+                <TextBlock Style="{StaticResource FieldLabel}" Text="额外排除规则（可选，每行一条，如 Cache\**、*.db）" Margin="0,12,0,4" />
+                <TextBox x:Name="TxtExclude"
+                         Style="{StaticResource InputBox}"
+                         Height="56"
+                         AcceptsReturn="True"
+                         TextWrapping="Wrap"
+                         VerticalScrollBarVisibility="Auto"
+                         VerticalContentAlignment="Top"
+                         Padding="8,6" />
+
+                <TextBlock Style="{StaticResource FieldLabel}" Text="注册表项（可选，仅支持 HKCU\...，每行一条）" Margin="0,12,0,4" />
+                <TextBox x:Name="TxtRegistry"
+                         Style="{StaticResource InputBox}"
+                         Height="52"
+                         AcceptsReturn="True"
+                         TextWrapping="Wrap"
+                         VerticalScrollBarVisibility="Auto"
+                         VerticalContentAlignment="Top"
+                         Padding="8,6" />
+
+                <TextBlock Style="{StaticResource FieldLabel}" Text="进程名（可选，不含 .exe，逗号分隔，用于还原前检测运行状态）" Margin="0,12,0,4" />
+                <TextBox x:Name="TxtProcesses" Style="{StaticResource InputBox}" />
+
+                <TextBlock Style="{StaticResource FieldLabel}" Text="备注 / 注意事项（可选）" Margin="0,12,0,4" />
+                <TextBox x:Name="TxtNotes" Style="{StaticResource InputBox}" />
+            </StackPanel>
+        </ScrollViewer>
+
+        <StackPanel Grid.Row="1"
+                    Orientation="Horizontal"
+                    HorizontalAlignment="Right"
+                    Margin="0,16,0,0">
+            <Button Style="{StaticResource GhostButton}"
+                    Content="取消"
+                    MinWidth="84"
+                    Click="BtnCancel_Click" />
+            <Button Style="{StaticResource PrimaryButton}"
+                    Content="保存规则"
+                    MinWidth="104"
+                    Margin="8,0,0,0"
+                    Click="BtnSave_Click" />
+        </StackPanel>
+    </Grid>
+</Window>

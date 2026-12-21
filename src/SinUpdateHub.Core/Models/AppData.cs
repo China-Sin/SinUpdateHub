@@ -12,6 +12,9 @@ public sealed class AppData
     public List<NoteSection> NoteSections { get; set; } = new();
 
     public List<NoteTrashItem> NoteTrash { get; set; } = new();
+
+    /// <summary>用户自定义的软件配置备份规则列表。</summary>
+    public List<AppConfigProfile> CustomConfigProfiles { get; set; } = new();
 }
 
 /// <summary>备份/导出文件（WebDAV 上传与本地导出共用同一结构）。</summary>
@@ -23,6 +26,7 @@ public sealed class BackupDocument
     public string? MachineName { get; set; } = Environment.MachineName;
     public List<AppEntry> Entries { get; set; } = new();
     public List<NoteSection> NoteSections { get; set; } = new();
+    public List<AppConfigProfile> CustomConfigProfiles { get; set; } = new();
 
     public static BackupDocument From(AppData data) => new()
     {
@@ -30,6 +34,7 @@ public sealed class BackupDocument
         MachineName = Environment.MachineName,
         Entries = (data.Entries ?? new List<AppEntry>()).Where(e => e is not null).Select(e => e.Clone()).ToList(),
         NoteSections = NoteSection.CloneList(data.NoteSections),
+        CustomConfigProfiles = (data.CustomConfigProfiles ?? new List<AppConfigProfile>()).Where(p => p is not null).Select(p => p.Clone()).ToList(),
     };
 
     public AppData ToAppData() => new()
@@ -37,6 +42,7 @@ public sealed class BackupDocument
         UpdatedAt = DateTimeOffset.Now,
         Entries = (Entries ?? new List<AppEntry>()).Where(e => e is not null).Select(e => e.Clone()).ToList(),
         NoteSections = NoteSection.CloneList(NoteSections),
+        CustomConfigProfiles = (CustomConfigProfiles ?? new List<AppConfigProfile>()).Where(p => p is not null).Select(p => p.Clone()).ToList(),
     };
 }
 

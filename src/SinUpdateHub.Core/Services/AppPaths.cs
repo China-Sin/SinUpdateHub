@@ -65,6 +65,10 @@ public static class AppPaths
 
     public static string DefaultDownloadDir => Path.Combine(Root, "downloads");
 
+    public static string ConfigBackupsDir => Path.Combine(Root, "config-backups");
+
+    public static string ConfigRollbacksDir => Path.Combine(Root, "config-rollbacks");
+
     public static string DownloadDir(string? configured)
         => string.IsNullOrWhiteSpace(configured) ? DefaultDownloadDir : Environment.ExpandEnvironmentVariables(configured.Trim());
 
@@ -89,6 +93,8 @@ public static class AppPaths
         Ensure(Root);
         Ensure(Path.GetDirectoryName(LogFile)!);
         Ensure(DownloadDir(downloadDir));
+        Ensure(ConfigBackupsDir);
+        Ensure(ConfigRollbacksDir);
     }
 }
 

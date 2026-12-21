@@ -40,6 +40,9 @@ public partial class MainWindow : Window
         _viewModel.BaiduPanPage.PickFolderRequested = ShowFolderPicker;
         _viewModel.BaiduPanPage.PickFilesRequested = ShowFilesPicker;
         _viewModel.BackupPage.SelectRestoreItems = ShowRestoreSelection;
+        _viewModel.AppConfigPage.EditProfileRequested = ShowConfigProfileEditor;
+        _viewModel.AppConfigPage.PickSaveZipRequested = ShowSaveConfigZipDialog;
+        _viewModel.AppConfigPage.PickOpenZipRequested = ShowOpenConfigZipDialog;
 
         DataContext = _viewModel;
 
@@ -466,6 +469,36 @@ public partial class MainWindow : Window
         }
 
         return (monitors, primary);
+    }
+
+    private AppConfigProfile? ShowConfigProfileEditor(AppConfigProfile? existing)
+    {
+        var win = new AppConfigProfileEditorWindow(existing)
+        {
+            Owner = this,
+        };
+        return win.ShowDialog() == true ? win.Result : null;
+    }
+
+    private string? ShowSaveConfigZipDialog(string defaultFileName)
+    {
+        var dialog = new Microsoft.Win32.SaveFileDialog
+        {
+            Title = "导出软件配置备份包",
+            Filter = "ZIP 备份包 (*.zip)|*.zip",
+            FileName = defaultFileName,
+        };
+        return dialog.ShowDialog(this) == true ? dialog.FileName : null;
+    }
+
+    private string? ShowOpenConfigZipDialog()
+    {
+        var dialog = new Microsoft.Win32.OpenFileDialog
+        {
+            Title = "选择软件配置备份包",
+            Filter = "ZIP 备份包 (*.zip)|*.zip",
+        };
+        return dialog.ShowDialog(this) == true ? dialog.FileName : null;
     }
 
     private static (double ScaleX, double ScaleY) GetSystemDpiScale()

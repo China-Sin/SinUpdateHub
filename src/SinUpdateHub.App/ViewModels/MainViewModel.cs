@@ -58,6 +58,7 @@ public enum MainPage
     Official,
     Notes,
     BaiduPan,
+    AppConfig,
     Backup,
     Settings,
 }
@@ -155,6 +156,7 @@ public sealed partial class MainViewModel : ObservableObject
         SettingsPage = new SettingsViewModel(services);
         NotesPage = new NotesViewModel(services);
         BaiduPanPage = new BaiduPanViewModel(services);
+        AppConfigPage = new AppConfigBackupViewModel(services);
         BackupPage = new BackupViewModel(services);
         BackupPage.BeforeBackup = () => NotesPage.PrepareForBackup();
         BackupPage.DataRestored += ReloadFromStore;
@@ -180,6 +182,8 @@ public sealed partial class MainViewModel : ObservableObject
         NotesPage.Confirm = (title, message) => Confirm?.Invoke(title, message) ?? false;
         BaiduPanPage.ShowMessage = (title, message) => ShowMessage?.Invoke(title, message);
         BaiduPanPage.Confirm = (title, message) => Confirm?.Invoke(title, message) ?? false;
+        AppConfigPage.ShowMessage = (title, message) => ShowMessage?.Invoke(title, message);
+        AppConfigPage.Confirm = (title, message) => Confirm?.Invoke(title, message) ?? false;
         BaiduPanPage.AddToDownloadListRequested = AddBaiduEntriesToDownloadListAsync;
 
         CheckAllCommand = new AsyncRelayCommand(CheckAllAsync, () => !IsBusy && Entries.Any(BelongsToCurrentListPage));
@@ -201,6 +205,7 @@ public sealed partial class MainViewModel : ObservableObject
             new(MainPage.Official, "软件下载", "\uE774"),
             new(MainPage.Notes, "SinNote", "\uE70B"),
             new(MainPage.BaiduPan, "百度网盘", "\uE896"),
+            new(MainPage.AppConfig, "软件配置", "\uE74E"),
             new(MainPage.Backup, "备份与恢复", "\uE753"),
             new(MainPage.Settings, "设置", "\uE713"),
         };
@@ -268,6 +273,7 @@ public sealed partial class MainViewModel : ObservableObject
     public BaiduPanViewModel BaiduPanPage { get; }
 
     public BackupViewModel BackupPage { get; }
+    public AppConfigBackupViewModel AppConfigPage { get; }
 
     public MainPage CurrentPage
     {
@@ -289,6 +295,7 @@ public sealed partial class MainViewModel : ObservableObject
                     nameof(IsListPage),
                     nameof(IsNotesPage),
                     nameof(IsBaiduPanPage),
+                    nameof(IsAppConfigPage),
                     nameof(IsBackupPage),
                     nameof(IsSettingsPage),
                     nameof(ShowSourceFilters),
@@ -328,6 +335,7 @@ public sealed partial class MainViewModel : ObservableObject
     public bool IsListPage => _currentPage is MainPage.Apps or MainPage.Official;
     public bool IsNotesPage => _currentPage == MainPage.Notes;
     public bool IsBaiduPanPage => _currentPage == MainPage.BaiduPan;
+    public bool IsAppConfigPage => _currentPage == MainPage.AppConfig;
     public bool IsBackupPage => _currentPage == MainPage.Backup;
     public bool IsSettingsPage => _currentPage == MainPage.Settings;
     public bool ShowSourceFilters => _currentPage == MainPage.Apps;
@@ -366,12 +374,24 @@ public sealed partial class MainViewModel : ObservableObject
                 AppLog.Write("刷新百度网盘页失败", ex);
             }
         }
+        else if (item.Page == MainPage.AppConfig)
+        {
+            try
+            {
+                await AppConfigPage.OnNavigatedToAsync();
+            }
+            catch (Exception ex)
+            {
+                AppLog.Write("扫描软件配置页失败", ex);
+            }
+        }
     }
 
     public string PageTitle => _currentPage switch
     {
         MainPage.Official => "软件下载",
         MainPage.Notes => "SinNote",
+        MainPage.AppConfig => "软件配置",
         MainPage.Backup => "备份与恢复",
         MainPage.Settings => "设置",
         _ => "软件列表",

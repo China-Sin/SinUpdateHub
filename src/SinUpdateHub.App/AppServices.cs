@@ -45,6 +45,7 @@ public sealed class AppServices
         svc.Downloader = new DownloadService(svc.Network, () => svc.Settings);
         svc.Installer = new InstallerRunner(() => svc.Settings);
         svc.WebDav = new WebDavBackupService(svc.Network, () => svc.Settings);
+        svc.AppConfigBackup = new AppConfigBackupService();
 
         AppPaths.EnsureAll(svc.Settings.DownloadDir);
         Current = svc;
@@ -74,6 +75,7 @@ public sealed class AppServices
     public IInstallerRunner Installer { get; private set; } = null!;
     public IWebDavBackupService WebDav { get; private set; } = null!;
     public BaiduPanService BaiduPan { get; private set; } = null!;
+    public AppConfigBackupService AppConfigBackup { get; private set; } = null!;
 
     public void SaveSettings()
     {

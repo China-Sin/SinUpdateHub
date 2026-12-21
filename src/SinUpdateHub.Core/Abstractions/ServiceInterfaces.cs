@@ -96,6 +96,18 @@ public interface IWebDavBackupService
 
     /// <summary>删除远端某个备份文件。</summary>
     Task DeleteAsync(AppSettings settings, string fileName, CancellationToken ct = default);
+
+    /// <summary>列出远端 app-configs 子目录下的软件配置 ZIP 备份包。</summary>
+    Task<IReadOnlyList<AppConfigBackupPackageInfo>> ListConfigBackupsAsync(AppSettings settings, CancellationToken ct = default);
+
+    /// <summary>上传本地软件配置 ZIP 备份包到远端 app-configs 子目录。</summary>
+    Task<BackupUploadResult> UploadConfigBackupAsync(AppSettings settings, string localZipPath, CancellationToken ct = default);
+
+    /// <summary>下载远端软件配置 ZIP 备份包到本地路径。</summary>
+    Task DownloadConfigBackupAsync(AppSettings settings, string fileName, string localTargetPath, CancellationToken ct = default);
+
+    /// <summary>删除远端 app-configs 子目录下的软件配置 ZIP 备份包。</summary>
+    Task DeleteConfigBackupAsync(AppSettings settings, string fileName, CancellationToken ct = default);
 }
 
 /// <summary>清单持久化。</summary>

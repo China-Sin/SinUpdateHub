@@ -154,6 +154,11 @@
                     <views:BaiduPanView DataContext="{Binding BaiduPanPage}" />
                 </Grid>
 
+                <!-- 软件配置备份（DataContext = AppConfigBackupViewModel） -->
+                <Grid Visibility="{Binding IsAppConfigPage, Converter={StaticResource BoolToVis}}">
+                    <views:AppConfigBackupView DataContext="{Binding AppConfigPage}" />
+                </Grid>
+
                 <!-- 备份与恢复（DataContext = BackupViewModel，Visibility 绑定写在外层） -->
                 <Grid Visibility="{Binding IsBackupPage, Converter={StaticResource BoolToVis}}">
                     <views:BackupView DataContext="{Binding BackupPage}" />

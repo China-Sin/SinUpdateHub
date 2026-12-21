@@ -25,6 +25,7 @@ public sealed class WebDavBackupService : IWebDavBackupService
     private static readonly XNamespace Dav = "DAV:";
     private static readonly UTF8Encoding Utf8NoBom = new(false);
     private const string LatestFileName = "data.json";
+    private const string ConfigSubFolder = "app-configs";
 
     private readonly NetworkClientFactory _factory;
 
@@ -235,6 +236,199 @@ public sealed class WebDavBackupService : IWebDavBackupService
 
         return GuardAsync(() => DeleteCoreAsync(settings, fileName.Trim(), ct), "删除备份", ct);
     }
+
+    // ---------------- 软件配置 ZIP 云端同步（app-configs/ 子目录） ----------------
+
+    public Task<IReadOnlyList<AppConfigBackupPackageInfo>> ListConfigBackupsAsync(
+        AppSettings settings,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(settings);
+        return GuardAsync(() => ListConfigBackupsCoreAsync(settings, ct), "列出软件配置备份", ct);
+    }
+
+    public async Task<BackupUploadResult> UploadConfigBackupAsync(
+        AppSettings settings,
+        string localZipPath,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(settings);
+        if (string.IsNullOrWhiteSpace(localZipPath) || !File.Exists(localZipPath))
+        {
+            return new BackupUploadResult { Ok = false, Message = "本地配置备份包不存在" };
+        }
+
+        try
+        {
+            var folderUrl = BuildConfigFolderUrl(settings);
+            var client = _factory.GetClient(TimeSpan.FromMinutes(5));
+            await EnsureFolderAsync(client, BuildFolderUrl(settings), settings, ct).ConfigureAwait(false);
+            await EnsureFolderAsync(client, folderUrl, settings, ct).ConfigureAwait(false);
+
+            var fileName = Path.GetFileName(localZipPath);
+            var targetUrl = folderUrl + Uri.EscapeDataString(fileName);
+            var fi = new FileInfo(localZipPath);
+
+            using (var stream = new FileStream(localZipPath, FileMode.Open, FileAccess.Read, FileShare.Read))
+            using (var content = new StreamContent(stream))
+            {
+                content.Headers.ContentType = new MediaTypeHeaderValue("application/zip");
+                using var resp = await SendAsync(client, HttpMethod.Put, targetUrl, settings, content, ct)
+                    .ConfigureAwait(false);
+                if (!resp.IsSuccessStatusCode)
+                {
+                    return new BackupUploadResult
+                    {
+                        Ok = false,
+                        Message = MapStatus(resp.StatusCode, "上传软件配置备份"),
+                    };
+                }
+            }
+
+            return new BackupUploadResult
+            {
+                Ok = true,
+                Message = $"已上传到 WebDAV：{fileName}",
+                File = new BackupFileInfo
+                {
+                    FileName = fileName,
+                    RemoteUrl = targetUrl,
+                    Size = fi.Length,
+                    LastModified = DateTimeOffset.Now,
+                },
+            };
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            AppLog.Write("WebDAV 上传软件配置备份失败", ex);
+            return new BackupUploadResult
+            {
+                Ok = false,
+                Message = ex switch
+                {
+                    OperationCanceledException => "上传超时，请检查网络或代理设置",
+                    HttpRequestException http => $"无法连接 WebDAV（{http.Message}）",
+                    InvalidOperationException invalid => invalid.Message,
+                    _ => $"上传失败：{ex.Message}",
+                },
+            };
+        }
+    }
+
+    public Task DownloadConfigBackupAsync(
+        AppSettings settings,
+        string fileName,
+        string localTargetPath,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(settings);
+        if (string.IsNullOrWhiteSpace(fileName))
+        {
+            throw new ArgumentException("备份文件名不能为空", nameof(fileName));
+        }
+
+        return GuardAsync(async () =>
+        {
+            var fileUrl = BuildConfigFolderUrl(settings) + Uri.EscapeDataString(fileName.Trim());
+            var client = _factory.GetClient(TimeSpan.FromMinutes(5));
+            using var response = await SendAsync(client, HttpMethod.Get, fileUrl, settings, null, ct).ConfigureAwait(false);
+            if (response.StatusCode == HttpStatusCode.NotFound)
+            {
+                throw new InvalidOperationException($"远端找不到配置备份包「{fileName}」（HTTP 404）");
+            }
+
+            if (!response.IsSuccessStatusCode)
+            {
+                throw new InvalidOperationException(MapStatus(response.StatusCode, "下载软件配置备份"));
+            }
+
+            var dir = Path.GetDirectoryName(Path.GetFullPath(localTargetPath));
+            if (!string.IsNullOrEmpty(dir))
+            {
+                Directory.CreateDirectory(dir);
+            }
+
+            var tmp = localTargetPath + ".download.tmp";
+            using (var src = await response.Content.ReadAsStreamAsync(ct).ConfigureAwait(false))
+            using (var dst = new FileStream(tmp, FileMode.Create, FileAccess.Write, FileShare.None))
+            {
+                await src.CopyToAsync(dst, ct).ConfigureAwait(false);
+            }
+
+            File.Move(tmp, localTargetPath, overwrite: true);
+        }, "下载软件配置备份", ct);
+    }
+
+    public Task DeleteConfigBackupAsync(AppSettings settings, string fileName, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(settings);
+        if (string.IsNullOrWhiteSpace(fileName))
+        {
+            throw new ArgumentException("备份文件名不能为空", nameof(fileName));
+        }
+
+        return GuardAsync(async () =>
+        {
+            var fileUrl = BuildConfigFolderUrl(settings) + Uri.EscapeDataString(fileName.Trim());
+            using var response = await SendAsync(_factory.Client, HttpMethod.Delete, fileUrl, settings, null, ct)
+                .ConfigureAwait(false);
+            if (response.StatusCode == HttpStatusCode.NotFound)
+            {
+                return;
+            }
+
+            if (!response.IsSuccessStatusCode)
+            {
+                throw new InvalidOperationException(MapStatus(response.StatusCode, "删除软件配置备份"));
+            }
+        }, "删除软件配置备份", ct);
+    }
+
+    private async Task EnsureFolderAsync(HttpClient client, string folderUrl, AppSettings settings, CancellationToken ct)
+    {
+        using var mkcol = await SendAsync(client, new HttpMethod("MKCOL"), folderUrl, settings, null, ct)
+            .ConfigureAwait(false);
+        if (!mkcol.IsSuccessStatusCode && mkcol.StatusCode != HttpStatusCode.MethodNotAllowed)
+        {
+            throw new InvalidOperationException(MapStatus(mkcol.StatusCode, "创建远程目录"));
+        }
+    }
+
+    private async Task<IReadOnlyList<AppConfigBackupPackageInfo>> ListConfigBackupsCoreAsync(
+        AppSettings settings,
+        CancellationToken ct)
+    {
+        var folderUrl = BuildConfigFolderUrl(settings);
+        using var response = await PropFindAsync(_factory.Client, folderUrl, settings, 1, ct).ConfigureAwait(false);
+        if (response.StatusCode == HttpStatusCode.NotFound)
+        {
+            return Array.Empty<AppConfigBackupPackageInfo>();
+        }
+
+        if (!response.IsSuccessStatusCode)
+        {
+            throw new InvalidOperationException(MapStatus(response.StatusCode, "列出软件配置备份"));
+        }
+
+        var xml = await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+        var files = ParseListingByExtensions(xml, new Uri(folderUrl), ".zip");
+        return files.Select(f => new AppConfigBackupPackageInfo
+        {
+            FileName = f.FileName,
+            Location = f.RemoteUrl,
+            Size = f.Size ?? 0,
+            LastModified = f.LastModified,
+            IsRemote = true,
+            Summary = "WebDAV 云端备份包",
+        }).ToList();
+    }
+
+    private static string BuildConfigFolderUrl(AppSettings settings)
+        => BuildFolderUrl(settings) + ConfigSubFolder + "/";
 
     // ---------------- 内部实现 ----------------
 
@@ -465,8 +659,14 @@ public sealed class WebDavBackupService : IWebDavBackupService
     private static string BuildFileUrl(AppSettings settings, string fileName)
         => BuildFolderUrl(settings) + Uri.EscapeDataString(fileName);
 
-    /// <summary>解析 PROPFIND 响应里的 &lt;D:response&gt;，只保留 .json 文件。</summary>
+    /// <summary>解析 PROPFIND 响应里的 &lt;D:response&gt;，只保留 .json / .json.gz 文件。</summary>
     private static IReadOnlyList<BackupFileInfo> ParseListing(string xml, Uri folderUri)
+        => ParseListingByExtensions(xml, folderUri, ".json", ".json.gz");
+
+    private static IReadOnlyList<BackupFileInfo> ParseListingByExtensions(
+        string xml,
+        Uri folderUri,
+        params string[] allowedExtensions)
     {
         if (string.IsNullOrWhiteSpace(xml))
         {
@@ -494,8 +694,7 @@ public sealed class WebDavBackupService : IWebDavBackupService
 
             var name = LastPathSegment(href);
             if (string.IsNullOrWhiteSpace(name)
-                || (!name.EndsWith(".json", StringComparison.OrdinalIgnoreCase)
-                    && !name.EndsWith(".json.gz", StringComparison.OrdinalIgnoreCase)))
+                || !allowedExtensions.Any(ext => name.EndsWith(ext, StringComparison.OrdinalIgnoreCase)))
             {
                 continue;
             }

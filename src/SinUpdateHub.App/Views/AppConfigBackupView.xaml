@@ -1,0 +1,490 @@
+<UserControl x:Class="SinUpdateHub.App.Views.AppConfigBackupView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+             xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+             mc:Ignorable="d"
+             d:DesignWidth="1180"
+             d:DesignHeight="760"
+             Background="Transparent">
+
+    <Grid>
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+
+        <!-- ==================== 顶部标题与操作栏 ==================== -->
+        <StackPanel Grid.Row="0" Margin="24,18,24,12">
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+
+                <StackPanel Grid.Column="0">
+                    <TextBlock Style="{StaticResource PageTitle}" Text="软件配置备份" />
+                    <TextBlock Style="{StaticResource PageSubtitle}"
+                               Text="一键备份与安全还原 OBS、Premiere Pro、Wave Link、Clash Verge、PotPlayer 等常用软件设置（自动过滤缓存与日志）" />
+                </StackPanel>
+
+                <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                    <Button Style="{StaticResource SecondaryButton}"
+                            Command="{Binding ScanCommand}"
+                            AutomationProperties.Name="扫描本机配置">
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock Style="{StaticResource ButtonGlyph}" Text="&#xE72C;" />
+                            <TextBlock Text="扫描本机" VerticalAlignment="Center" />
+                        </StackPanel>
+                    </Button>
+                    <Button Style="{StaticResource PrimaryButton}"
+                            Margin="8,0,0,0"
+                            Command="{Binding AddCustomProfileCommand}"
+                            AutomationProperties.Name="新增自定义规则">
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock Style="{StaticResource ButtonGlyph}" Text="&#xE710;" />
+                            <TextBlock Text="新增自定义软件" VerticalAlignment="Center" />
+                        </StackPanel>
+                    </Button>
+                </StackPanel>
+            </Grid>
+
+            <!-- 筛选与选项条 -->
+            <Border Background="{StaticResource BrushBg1}"
+                    BorderBrush="{StaticResource BrushBorder}"
+                    BorderThickness="1"
+                    CornerRadius="8"
+                    Padding="12,8"
+                    Margin="0,12,0,0">
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="260" />
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+
+                    <TextBox Grid.Column="0"
+                             Style="{StaticResource InputBox}"
+                             Height="30"
+                             MinHeight="30"
+                             Text="{Binding SearchText, UpdateSourceTrigger=PropertyChanged}"
+                             ToolTip="按软件名、分类或备注筛选"
+                             AutomationProperties.Name="搜索软件配置规则" />
+
+                    <StackPanel Grid.Column="1"
+                                Orientation="Horizontal"
+                                VerticalAlignment="Center"
+                                Margin="14,0,0,0">
+                        <CheckBox Style="{StaticResource InputCheck}"
+                                  Content="仅显示本机已检测到"
+                                  IsChecked="{Binding OnlyDetected}"
+                                  VerticalAlignment="Center" />
+                        <CheckBox Style="{StaticResource InputCheck}"
+                                  Content="排除敏感凭证（推流码 / 订阅节点 / Token）"
+                                  IsChecked="{Binding ExcludeSensitive}"
+                                  VerticalAlignment="Center"
+                                  Margin="16,0,0,0" />
+                    </StackPanel>
+
+                    <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
+                        <Button Style="{StaticResource GhostButton}"
+                                Height="28"
+                                MinHeight="28"
+                                Padding="10,0"
+                                Command="{Binding SelectAllVisibleCommand}"
+                                Content="全选已检测" />
+                        <Button Style="{StaticResource GhostButton}"
+                                Height="28"
+                                MinHeight="28"
+                                Padding="10,0"
+                                Margin="6,0,0,0"
+                                Command="{Binding ClearSelectionCommand}"
+                                Content="全不选" />
+                    </StackPanel>
+                </Grid>
+            </Border>
+        </StackPanel>
+
+        <!-- ==================== 主体左右分栏 ==================== -->
+        <Grid Grid.Row="1" Margin="24,0,24,12">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="1.25*" />
+                <ColumnDefinition Width="16" />
+                <ColumnDefinition Width="1*" />
+            </Grid.ColumnDefinitions>
+
+            <!-- ============ 左侧：软件配置规则清单 ============ -->
+            <Border Grid.Column="0"
+                    Background="{StaticResource BrushBg1}"
+                    BorderBrush="{StaticResource BrushBorder}"
+                    BorderThickness="1"
+                    CornerRadius="10"
+                    Padding="14">
+                <Grid>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="*" />
+                    </Grid.RowDefinitions>
+
+                    <TextBlock Grid.Row="0"
+                               Text="{Binding SelectionSummaryText}"
+                               FontSize="12"
+                               Foreground="{StaticResource BrushTextSecondary}"
+                               Margin="2,0,0,10" />
+
+                    <ListBox Grid.Row="1"
+                             Style="{StaticResource ListBoxClean}"
+                             ItemsSource="{Binding VisibleProfiles}"
+                             HorizontalContentAlignment="Stretch"
+                             ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+                        <ListBox.ItemTemplate>
+                            <DataTemplate>
+                                <Border Background="{StaticResource BrushBg0}"
+                                        BorderBrush="{StaticResource BrushBorder}"
+                                        BorderThickness="1"
+                                        CornerRadius="8"
+                                        Padding="12,10"
+                                        Margin="0,0,0,8">
+                                    <Grid>
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="Auto" />
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="Auto" />
+                                        </Grid.ColumnDefinitions>
+
+                                        <CheckBox Grid.Column="0"
+                                                  Style="{StaticResource InputCheck}"
+                                                  IsChecked="{Binding IsSelected, Mode=TwoWay}"
+                                                  VerticalAlignment="Top"
+                                                  Margin="0,2,10,0" />
+
+                                        <StackPanel Grid.Column="1">
+                                            <StackPanel Orientation="Horizontal">
+                                                <TextBlock Text="{Binding Name}"
+                                                           FontSize="13.5"
+                                                           FontWeight="SemiBold"
+                                                           Foreground="{StaticResource BrushText}"
+                                                           VerticalAlignment="Center" />
+                                                <Border Background="{StaticResource BrushAccentSoft}"
+                                                        CornerRadius="4"
+                                                        Padding="6,1"
+                                                        Margin="8,0,0,0"
+                                                        VerticalAlignment="Center">
+                                                    <TextBlock Text="{Binding Category}"
+                                                               FontSize="10.5"
+                                                               Foreground="{StaticResource BrushAccent}" />
+                                                </Border>
+                                                <Border Background="#33F59E0B"
+                                                        BorderBrush="#F59E0B"
+                                                        BorderThickness="1"
+                                                        CornerRadius="4"
+                                                        Padding="6,1"
+                                                        Margin="6,0,0,0"
+                                                        VerticalAlignment="Center"
+                                                        Visibility="{Binding IsRunning, Converter={StaticResource BoolToVis}}">
+                                                    <TextBlock Text="{Binding RunningProcessText}"
+                                                               FontSize="10.5"
+                                                               Foreground="#FBBF24" />
+                                                </Border>
+                                            </StackPanel>
+
+                                            <TextBlock Text="{Binding StatusSummary}"
+                                                       FontSize="11.5"
+                                                       Foreground="{StaticResource BrushTextSecondary}"
+                                                       Margin="0,4,0,0" />
+
+                                            <TextBlock Text="{Binding Notes}"
+                                                       FontSize="11"
+                                                       Foreground="{StaticResource BrushTextMuted}"
+                                                       TextWrapping="Wrap"
+                                                       Margin="0,3,0,0"
+                                                       Visibility="{Binding HasNotes, Converter={StaticResource BoolToVis}}" />
+                                        </StackPanel>
+
+                                        <StackPanel Grid.Column="2"
+                                                    Orientation="Horizontal"
+                                                    VerticalAlignment="Top"
+                                                    Margin="8,0,0,0">
+                                            <Button Style="{StaticResource GhostButton}"
+                                                    Height="26"
+                                                    MinHeight="26"
+                                                    Padding="8,0"
+                                                    ToolTip="打开配置所在目录"
+                                                    Visibility="{Binding CanOpenFolder, Converter={StaticResource BoolToVis}}"
+                                                    Command="{Binding DataContext.OpenProfileFolderCommand, RelativeSource={RelativeSource AncestorType={x:Type UserControl}}}"
+                                                    CommandParameter="{Binding}">
+                                                <TextBlock Text="&#xE838;" FontFamily="{StaticResource FontFamilyIcon}" FontSize="12" />
+                                            </Button>
+                                            <Button Style="{StaticResource GhostButton}"
+                                                    Height="26"
+                                                    MinHeight="26"
+                                                    Padding="8,0"
+                                                    Margin="4,0,0,0"
+                                                    ToolTip="编辑自定义规则"
+                                                    Visibility="{Binding IsCustom, Converter={StaticResource BoolToVis}}"
+                                                    Command="{Binding DataContext.EditCustomProfileCommand, RelativeSource={RelativeSource AncestorType={x:Type UserControl}}}"
+                                                    CommandParameter="{Binding}">
+                                                <TextBlock Text="&#xE70F;" FontFamily="{StaticResource FontFamilyIcon}" FontSize="12" />
+                                            </Button>
+                                            <Button Style="{StaticResource DangerGhostButton}"
+                                                    Height="26"
+                                                    MinHeight="26"
+                                                    Padding="8,0"
+                                                    Margin="4,0,0,0"
+                                                    ToolTip="删除自定义规则"
+                                                    Visibility="{Binding IsCustom, Converter={StaticResource BoolToVis}}"
+                                                    Command="{Binding DataContext.DeleteCustomProfileCommand, RelativeSource={RelativeSource AncestorType={x:Type UserControl}}}"
+                                                    CommandParameter="{Binding}">
+                                                <TextBlock Text="&#xE74D;" FontFamily="{StaticResource FontFamilyIcon}" FontSize="12" />
+                                            </Button>
+                                        </StackPanel>
+                                    </Grid>
+                                </Border>
+                            </DataTemplate>
+                        </ListBox.ItemTemplate>
+                    </ListBox>
+                </Grid>
+            </Border>
+
+            <!-- ============ 右侧：打包备份 + 历史还原 ============ -->
+            <Grid Grid.Column="2">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="12" />
+                    <RowDefinition Height="*" />
+                </Grid.RowDefinitions>
+
+                <!-- 卡片 1：执行备份 -->
+                <Border Grid.Row="0"
+                        Background="{StaticResource BrushBg1}"
+                        BorderBrush="{StaticResource BrushBorder}"
+                        BorderThickness="1"
+                        CornerRadius="10"
+                        Padding="16">
+                    <StackPanel>
+                        <TextBlock Style="{StaticResource SectionHeader}" Text="执行配置备份" />
+                        <WrapPanel Margin="0,6,0,0">
+                            <Button Style="{StaticResource PrimaryButton}"
+                                    Margin="0,0,8,8"
+                                    Command="{Binding BackupLocalCommand}"
+                                    AutomationProperties.Name="备份到本地">
+                                <StackPanel Orientation="Horizontal">
+                                    <TextBlock Style="{StaticResource ButtonGlyph}" Text="&#xE74E;" />
+                                    <TextBlock Text="备份到本地" VerticalAlignment="Center" />
+                                </StackPanel>
+                            </Button>
+                            <Button Style="{StaticResource SecondaryButton}"
+                                    Margin="0,0,8,8"
+                                    Command="{Binding BackupWebDavCommand}"
+                                    AutomationProperties.Name="备份并上传 WebDAV">
+                                <StackPanel Orientation="Horizontal">
+                                    <TextBlock Style="{StaticResource ButtonGlyph}" Text="&#xE898;" />
+                                    <TextBlock Text="备份并上传 WebDAV" VerticalAlignment="Center" />
+                                </StackPanel>
+                            </Button>
+                            <Button Style="{StaticResource GhostButton}"
+                                    Margin="0,0,0,8"
+                                    Command="{Binding BackupExportToFileCommand}"
+                                    AutomationProperties.Name="另存为 ZIP">
+                                <StackPanel Orientation="Horizontal">
+                                    <TextBlock Style="{StaticResource ButtonGlyph}" Text="&#xE792;" />
+                                    <TextBlock Text="另存为 ZIP…" VerticalAlignment="Center" />
+                                </StackPanel>
+                            </Button>
+                        </WrapPanel>
+                        <TextBlock Style="{StaticResource FieldHint}"
+                                   Margin="0,2,0,0"
+                                   Text="备份包附带 manifest.json 清单与环境变量路径映射，换电脑、换 Windows 用户名均可精准还原。" />
+                    </StackPanel>
+                </Border>
+
+                <!-- 卡片 2：备份包列表与选择性还原 -->
+                <Border Grid.Row="2"
+                        Background="{StaticResource BrushBg1}"
+                        BorderBrush="{StaticResource BrushBorder}"
+                        BorderThickness="1"
+                        CornerRadius="10"
+                        Padding="16">
+                    <Grid>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="150" />
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="*" />
+                            <RowDefinition Height="Auto" />
+                        </Grid.RowDefinitions>
+
+                        <Grid Grid.Row="0">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Grid.Column="0" Style="{StaticResource SectionHeader}" Text="历史备份与安全还原" />
+                            <StackPanel Grid.Column="1" Orientation="Horizontal">
+                                <Button Style="{StaticResource GhostButton}"
+                                        Height="26"
+                                        MinHeight="26"
+                                        Padding="8,0"
+                                        Command="{Binding OpenBackupFolderCommand}"
+                                        ToolTip="打开本地配置备份目录"
+                                        Content="打开目录" />
+                                <Button Style="{StaticResource GhostButton}"
+                                        Height="26"
+                                        MinHeight="26"
+                                        Padding="8,0"
+                                        Margin="6,0,0,0"
+                                        Command="{Binding RefreshPackagesCommand}"
+                                        Content="刷新" />
+                            </StackPanel>
+                        </Grid>
+
+                        <!-- 来源切换 -->
+                        <StackPanel Grid.Row="1" Orientation="Horizontal" Margin="0,8,0,8">
+                            <ComboBox Width="170"
+                                      SelectedIndex="{Binding PackageSourceIndex, Mode=TwoWay}"
+                                      AutomationProperties.Name="备份包来源">
+                                <ComboBoxItem Content="本地配置备份" />
+                                <ComboBoxItem Content="WebDAV 云端备份" />
+                                <ComboBoxItem Content="还原前回滚快照" />
+                            </ComboBox>
+                            <Button Style="{StaticResource SecondaryButton}"
+                                    Height="30"
+                                    MinHeight="30"
+                                    Padding="10,0"
+                                    Margin="8,0,0,0"
+                                    Command="{Binding ImportExternalZipCommand}"
+                                    Content="导入外部 ZIP…" />
+                            <Button Style="{StaticResource DangerGhostButton}"
+                                    Height="30"
+                                    MinHeight="30"
+                                    Padding="10,0"
+                                    Margin="6,0,0,0"
+                                    Command="{Binding DeletePackageCommand}"
+                                    Content="删除" />
+                        </StackPanel>
+
+                        <!-- 备份包列表 -->
+                        <Border Grid.Row="2"
+                                Background="{StaticResource BrushBg0}"
+                                BorderBrush="{StaticResource BrushBorder}"
+                                BorderThickness="1"
+                                CornerRadius="8"
+                                Padding="6">
+                            <ListBox Style="{StaticResource ListBoxClean}"
+                                     ItemsSource="{Binding Packages}"
+                                     SelectedItem="{Binding SelectedPackage, Mode=TwoWay}"
+                                     DisplayMemberPath="Display"
+                                     AutomationProperties.Name="配置备份包列表" />
+                        </Border>
+
+                        <!-- 解析后的包内清单头 -->
+                        <TextBlock Grid.Row="3"
+                                   Text="{Binding InspectedManifestHeader}"
+                                   FontSize="11.5"
+                                   Foreground="{StaticResource BrushTextSecondary}"
+                                   TextWrapping="Wrap"
+                                   Margin="2,10,0,6" />
+
+                        <!-- 包内软件勾选列表 -->
+                        <Border Grid.Row="4"
+                                Background="{StaticResource BrushBg0}"
+                                BorderBrush="{StaticResource BrushBorder}"
+                                BorderThickness="1"
+                                CornerRadius="8"
+                                Padding="6">
+                            <ListBox Style="{StaticResource ListBoxClean}"
+                                     ItemsSource="{Binding ArchiveItems}"
+                                     HorizontalContentAlignment="Stretch"
+                                     ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+                                <ListBox.ItemTemplate>
+                                    <DataTemplate>
+                                        <Grid Margin="4,4">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="Auto" />
+                                                <ColumnDefinition Width="*" />
+                                                <ColumnDefinition Width="Auto" />
+                                            </Grid.ColumnDefinitions>
+                                            <CheckBox Grid.Column="0"
+                                                      Style="{StaticResource InputCheck}"
+                                                      IsChecked="{Binding IsSelected, Mode=TwoWay}"
+                                                      VerticalAlignment="Center"
+                                                      Margin="0,0,8,0" />
+                                            <TextBlock Grid.Column="1"
+                                                       Text="{Binding ProfileName}"
+                                                       FontSize="12.5"
+                                                       Foreground="{StaticResource BrushText}"
+                                                       VerticalAlignment="Center" />
+                                            <TextBlock Grid.Column="2"
+                                                       Text="{Binding DetailText}"
+                                                       FontSize="11"
+                                                       Foreground="{StaticResource BrushTextMuted}"
+                                                       VerticalAlignment="Center" />
+                                        </Grid>
+                                    </DataTemplate>
+                                </ListBox.ItemTemplate>
+                            </ListBox>
+                        </Border>
+
+                        <!-- 还原操作按钮 -->
+                        <StackPanel Grid.Row="5" Orientation="Horizontal" Margin="0,12,0,0">
+                            <Button Style="{StaticResource PrimaryButton}"
+                                    MinWidth="150"
+                                    Command="{Binding RestoreSelectedCommand}"
+                                    AutomationProperties.Name="还原选中软件">
+                                <StackPanel Orientation="Horizontal">
+                                    <TextBlock Style="{StaticResource ButtonGlyph}" Text="&#xE777;" />
+                                    <TextBlock Text="安全还原选中软件" VerticalAlignment="Center" />
+                                </StackPanel>
+                            </Button>
+                            <TextBlock Text="还原前自动生成本机回滚快照"
+                                       FontSize="11"
+                                       Foreground="{StaticResource BrushTextMuted}"
+                                       VerticalAlignment="Center"
+                                       Margin="10,0,0,0" />
+                        </StackPanel>
+                    </Grid>
+                </Border>
+            </Grid>
+        </Grid>
+
+        <!-- ==================== 底部状态栏 ==================== -->
+        <Border Grid.Row="2"
+                Background="{StaticResource BrushBg0}"
+                BorderBrush="{StaticResource BrushBorder}"
+                BorderThickness="0,1,0,0"
+                Padding="24,10,24,12">
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+
+                <TextBlock Grid.Column="0"
+                           Text="{Binding StatusMessage}"
+                           FontSize="12"
+                           Foreground="{StaticResource BrushInfo}"
+                           TextWrapping="Wrap"
+                           VerticalAlignment="Center" />
+
+                <StackPanel Grid.Column="1"
+                            Orientation="Horizontal"
+                            VerticalAlignment="Center"
+                            Margin="16,0,0,0"
+                            Visibility="{Binding IsBusy, Converter={StaticResource BoolToVis}}">
+                    <ProgressBar Style="{StaticResource InputProgress}"
+                                 Width="120"
+                                 Height="2"
+                                 IsIndeterminate="True"
+                                 VerticalAlignment="Center" />
+                    <TextBlock Text="处理中…"
+                               FontSize="11"
+                               Foreground="{StaticResource BrushTextSecondary}"
+                               VerticalAlignment="Center"
+                               Margin="8,0,0,0" />
+                </StackPanel>
+            </Grid>
+        </Border>
+    </Grid>
+</UserControl>

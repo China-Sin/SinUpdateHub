@@ -83,6 +83,7 @@ internal sealed class SmokeRunner
         await TestManualSourceProviderOfflineAsync();
         await TestReliabilityAndOptimizationOfflineAsync();
         TestWindowPlacementOffline();
+        await TestAppConfigBackupOfflineAsync();
         if (_offlineOnly)
         {
             Skip("GitHub 来源（真实网络）", "已指定 --offline");
@@ -2210,6 +2211,169 @@ internal sealed class SmokeRunner
         finally
         {
             TryDeleteDirectory(tempDir);
+        }
+    }
+
+    // ---------------- 12. 软件配置备份与安全还原（离线） ----------------
+
+    private async Task TestAppConfigBackupOfflineAsync()
+    {
+        Section("12. 软件配置备份与安全还原（离线）");
+        var tempRoot = Path.Combine(Path.GetTempPath(), "SinUpdateHub-Smoke-Cfg-" + Guid.NewGuid().ToString("N")[..8]);
+        var regTestSubKey = @"Software\SinUpdateHubSmokeTest_" + Guid.NewGuid().ToString("N")[..8];
+        var regTestFull = @"HKCU\" + regTestSubKey;
+
+        try
+        {
+            var svc = new AppConfigBackupService();
+
+            // 1) 内置规则库完整性
+            var builtIn = BuiltInAppConfigCatalog.GetAll();
+            Check(
+                "内置软件配置规则库包含 OBS / PR / Wave Link / Clash Verge / PotPlayer 且 ID 唯一",
+                builtIn.Count >= 15
+                && builtIn.Select(p => p.Id).Distinct(StringComparer.OrdinalIgnoreCase).Count() == builtIn.Count
+                && builtIn.Any(p => p.Id == "obs-studio")
+                && builtIn.Any(p => p.Id == "adobe-premiere-pro")
+                && builtIn.Any(p => p.Id == "elgato-wave-link")
+                && builtIn.Any(p => p.Id == "clash-verge-rev")
+                && builtIn.Any(p => p.Id == "potplayer"),
+                $"内置规则数量={builtIn.Count}");
+
+            // 2) GlobMatch 与跨用户名 Profile 目录映射
+            Check(
+                "GlobMatch 支持 **、*、大小写不敏感与反斜杠",
+                AppConfigBackupService.GlobMatch(@"basic\profiles\Main\service.json", @"basic\profiles\**\service.json")
+                && AppConfigBackupService.GlobMatch(@"plugin_config\obs-browser\Cache\data_0", @"plugin_config\obs-browser\**")
+                && !AppConfigBackupService.GlobMatch(@"basic\scenes\Scene1.json", @"plugin_config\**"),
+                "GlobMatch 行为不符合预期");
+
+            var remapped = AppConfigBackupService.RemapUserProfileSubdir(
+                @"26.0\Profile-OldUser\Layouts\workspace.xml",
+                "OldUser",
+                "NewUser");
+            Check(
+                "Adobe Profile-<用户名> 跨机器自动映射正确",
+                string.Equals(remapped, @"26.0\Profile-NewUser\Layouts\workspace.xml", StringComparison.OrdinalIgnoreCase),
+                $"实际映射结果：{remapped}");
+
+            // 3) 构造临时配置目录（含应保留、应排除缓存、敏感文件）+ 临时 HKCU 注册表键
+            var appDir = Path.Combine(tempRoot, "FakeObs");
+            Directory.CreateDirectory(Path.Combine(appDir, "basic", "profiles", "Default"));
+            Directory.CreateDirectory(Path.Combine(appDir, "logs"));
+            var mainCfg = Path.Combine(appDir, "global.ini");
+            var streamKey = Path.Combine(appDir, "basic", "profiles", "Default", "service.json");
+            var logFile = Path.Combine(appDir, "logs", "2026.log");
+            await File.WriteAllTextAsync(mainCfg, "fps=60\nbitrate=8000");
+            await File.WriteAllTextAsync(streamKey, "{\"key\":\"secret-stream-key\"}");
+            await File.WriteAllTextAsync(logFile, "debug log");
+
+            using (var key = Microsoft.Win32.Registry.CurrentUser.CreateSubKey(regTestSubKey, writable: true))
+            {
+                key!.SetValue("Theme", "Dark", Microsoft.Win32.RegistryValueKind.String);
+                key.SetValue("Volume", 85, Microsoft.Win32.RegistryValueKind.DWord);
+            }
+
+            var profile = new AppConfigProfile
+            {
+                Id = "smoke-fake-obs",
+                Name = "Smoke Fake OBS",
+                Category = "测试",
+                Paths = new()
+                {
+                    new AppConfigPathRule
+                    {
+                        Root = appDir,
+                        Include = new() { "global.ini", "basic\\**" },
+                        Exclude = new() { "logs\\**" },
+                    },
+                },
+                RegistryKeys = new() { regTestFull },
+                SensitivePatterns = new() { "basic\\profiles\\**\\service.json" },
+            };
+
+            // 扫描：排除敏感凭证时应只扫到 global.ini
+            var scanExSensitive = svc.ScanProfile(profile, excludeSensitive: true);
+            Check(
+                "扫描支持排除敏感凭证与日志目录",
+                scanExSensitive.IsDetected
+                && scanExSensitive.FileCount == 1
+                && scanExSensitive.DetectedRegistryKeys.Count == 1,
+                $"FileCount={scanExSensitive.FileCount}, Reg={scanExSensitive.DetectedRegistryKeys.Count}");
+
+            // 打包完整备份
+            var zipPath = Path.Combine(tempRoot, "backup.zip");
+            var backupRes = await svc.CreateBackupArchiveAsync(new[] { profile }, zipPath, excludeSensitive: false);
+            Check(
+                "打包 ZIP 成功并包含 2 文件 + 1 注册表项",
+                backupRes.Ok && File.Exists(zipPath) && backupRes.FileCount == 2 && backupRes.RegistryKeyCount == 1,
+                backupRes.Message);
+
+            var manifest = svc.InspectArchive(zipPath);
+            Check(
+                "InspectArchive 能正确解析 manifest.json",
+                manifest.Items.Count == 1 && manifest.Items[0].ProfileId == "smoke-fake-obs",
+                $"Items={manifest.Items.Count}");
+
+            // 篡改本机配置与注册表，验证安全还原 + 自动回滚快照
+            await File.WriteAllTextAsync(mainCfg, "fps=30\ncorrupted=1");
+            using (var key = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(regTestSubKey, writable: true))
+            {
+                key!.SetValue("Theme", "Broken", Microsoft.Win32.RegistryValueKind.String);
+                key.SetValue("Volume", 0, Microsoft.Win32.RegistryValueKind.DWord);
+            }
+
+            var restoreRes = await svc.RestoreFromArchiveAsync(zipPath, new[] { "smoke-fake-obs" }, createRollbackSnapshot: true);
+            var restoredText = await File.ReadAllTextAsync(mainCfg);
+            string? restoredTheme;
+            int restoredVol;
+            using (var key = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(regTestSubKey, writable: false))
+            {
+                restoredTheme = key?.GetValue("Theme")?.ToString();
+                restoredVol = Convert.ToInt32(key?.GetValue("Volume") ?? -1);
+            }
+
+            Check(
+                "还原后文件内容、注册表键值全部恢复，且自动生成回滚快照",
+                restoreRes.Ok
+                && restoredText.Contains("fps=60")
+                && restoredTheme == "Dark"
+                && restoredVol == 85
+                && !string.IsNullOrWhiteSpace(restoreRes.RollbackArchivePath)
+                && File.Exists(restoreRes.RollbackArchivePath),
+                restoreRes.Message);
+
+            if (!string.IsNullOrWhiteSpace(restoreRes.RollbackArchivePath) && File.Exists(restoreRes.RollbackArchivePath))
+            {
+                File.Delete(restoreRes.RollbackArchivePath);
+            }
+        }
+        catch (Exception ex)
+        {
+            Fail("软件配置备份与安全还原（离线）", ex.Message);
+        }
+        finally
+        {
+            try
+            {
+                Microsoft.Win32.Registry.CurrentUser.DeleteSubKeyTree(regTestSubKey, throwOnMissingSubKey: false);
+            }
+            catch
+            {
+                // ignore
+            }
+
+            try
+            {
+                if (Directory.Exists(tempRoot))
+                {
+                    Directory.Delete(tempRoot, recursive: true);
+                }
+            }
+            catch
+            {
+                // ignore
+            }
         }
     }
 
