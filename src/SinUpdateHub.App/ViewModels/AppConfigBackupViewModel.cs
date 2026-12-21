@@ -10,7 +10,6 @@ namespace SinUpdateHub.App.ViewModels;
 /// <summary>单条软件配置规则在列表中的展示项。</summary>
 public sealed class AppConfigProfileRowViewModel : ObservableObject
 {
-    private bool _isSelected;
     private bool _isDetected;
     private int _fileCount;
     private long _totalBytes;
@@ -34,13 +33,6 @@ public sealed class AppConfigProfileRowViewModel : ObservableObject
     public bool IsCustom => !Profile.IsBuiltIn;
     public string Notes => Profile.Notes;
     public bool HasNotes => !string.IsNullOrWhiteSpace(Profile.Notes);
-    public bool HasSensitivePatterns => Profile.SensitivePatterns.Count > 0;
-
-    public bool IsSelected
-    {
-        get => _isSelected;
-        set => SetProperty(ref _isSelected, value);
-    }
 
     public bool IsDetected
     {
@@ -50,6 +42,7 @@ public sealed class AppConfigProfileRowViewModel : ObservableObject
             if (SetProperty(ref _isDetected, value))
             {
                 OnPropertyChanged(nameof(StatusSummary));
+                OnPropertyChanged(nameof(RowToolTip));
             }
         }
     }
@@ -62,6 +55,7 @@ public sealed class AppConfigProfileRowViewModel : ObservableObject
             if (SetProperty(ref _fileCount, value))
             {
                 OnPropertyChanged(nameof(StatusSummary));
+                OnPropertyChanged(nameof(RowToolTip));
             }
         }
     }
@@ -74,6 +68,7 @@ public sealed class AppConfigProfileRowViewModel : ObservableObject
             if (SetProperty(ref _totalBytes, value))
             {
                 OnPropertyChanged(nameof(StatusSummary));
+                OnPropertyChanged(nameof(RowToolTip));
             }
         }
     }
@@ -86,6 +81,7 @@ public sealed class AppConfigProfileRowViewModel : ObservableObject
             if (SetProperty(ref _registryKeyCount, value))
             {
                 OnPropertyChanged(nameof(StatusSummary));
+                OnPropertyChanged(nameof(RowToolTip));
             }
         }
     }
@@ -98,6 +94,7 @@ public sealed class AppConfigProfileRowViewModel : ObservableObject
             if (SetProperty(ref _skippedLargeFileCount, value))
             {
                 OnPropertyChanged(nameof(StatusSummary));
+                OnPropertyChanged(nameof(RowToolTip));
             }
         }
     }
@@ -189,8 +186,6 @@ public sealed class ArchiveRestoreItemRow : ObservableObject
 
     public string ProfileId => Item.ProfileId;
     public string ProfileName => Item.ProfileName;
-    public string Notes => Item.Notes;
-    public bool HasNotes => !string.IsNullOrWhiteSpace(Item.Notes);
 
     public string DetailText
     {
@@ -218,38 +213,53 @@ public sealed class ArchiveRestoreItemRow : ObservableObject
     }
 }
 
-/// <summary>软件配置备份与安全还原页面 ViewModel。</summary>
+/// <summary>
+/// 软件配置备份与安全还原页面 ViewModel：
+/// 上方左栏（待选软件库）→ 点「添加」移入右栏（已保存的备份清单）→ 下方统一执行备份与历史还原。
+/// </summary>
 public sealed class AppConfigBackupViewModel : ObservableObject
 {
     private readonly AppServices _services;
     private readonly List<AppConfigProfileRowViewModel> _allRows = new();
+    private readonly HashSet<string> _savedIds = new(StringComparer.OrdinalIgnoreCase);
 
     private bool _isBusy;
-    private string _statusMessage = "点击「扫描本机」自动检测 OBS、PR、Wave Link 等常用软件配置。";
+    private string _statusMessage = "从左侧选择软件添加到右侧清单，仅右侧清单中的软件会参与备份。";
     private string _searchText = string.Empty;
     private bool _onlyDetected = true;
     private bool _excludeSensitive;
     private int _packageSourceIndex; // 0=本地, 1=WebDAV云端, 2=回滚快照
     private AppConfigBackupPackageInfo? _selectedPackage;
     private string _inspectedArchivePath = string.Empty;
-    private string _inspectedManifestHeader = "在上方选择一个备份包后，可查看明细并勾选还原。";
+    private string _inspectedManifestHeader = "选择左侧备份包查看明细";
     private bool _hasScannedOnce;
 
     public AppConfigBackupViewModel(AppServices services)
     {
         _services = services;
 
+        foreach (var id in services.Data.SavedConfigProfileIds ?? new List<string>())
+        {
+            if (!string.IsNullOrWhiteSpace(id))
+            {
+                _savedIds.Add(id.Trim());
+            }
+        }
+
         ScanCommand = new AsyncRelayCommand(ScanAsync, () => !IsBusy);
-        SelectAllVisibleCommand = new RelayCommand(() => SetAllVisibleSelected(true));
-        ClearSelectionCommand = new RelayCommand(() => SetAllVisibleSelected(false));
+        AddToSavedCommand = new RelayCommand(AddToSaved, p => !IsBusy && p is AppConfigProfileRowViewModel);
+        AddAllDetectedCommand = new RelayCommand(AddAllDetected, () => !IsBusy && AvailableProfiles.Any(r => r.IsDetected));
+        RemoveFromSavedCommand = new RelayCommand(RemoveFromSaved, p => !IsBusy && p is AppConfigProfileRowViewModel);
+        ClearSavedCommand = new RelayCommand(ClearSaved, () => !IsBusy && SavedProfiles.Count > 0);
+
         AddCustomProfileCommand = new RelayCommand(AddCustomProfile, () => !IsBusy);
         EditCustomProfileCommand = new RelayCommand(EditCustomProfile, p => !IsBusy && p is AppConfigProfileRowViewModel { IsCustom: true });
         DeleteCustomProfileCommand = new RelayCommand(DeleteCustomProfile, p => !IsBusy && p is AppConfigProfileRowViewModel { IsCustom: true });
         OpenProfileFolderCommand = new RelayCommand(OpenProfileFolder);
 
-        BackupLocalCommand = new AsyncRelayCommand(BackupLocalAsync, () => !IsBusy && SelectedRowCount > 0);
-        BackupExportToFileCommand = new AsyncRelayCommand(BackupExportToFileAsync, () => !IsBusy && SelectedRowCount > 0);
-        BackupWebDavCommand = new AsyncRelayCommand(BackupWebDavAsync, () => !IsBusy && SelectedRowCount > 0);
+        BackupLocalCommand = new AsyncRelayCommand(BackupLocalAsync, () => !IsBusy && SavedProfiles.Count > 0);
+        BackupExportToFileCommand = new AsyncRelayCommand(BackupExportToFileAsync, () => !IsBusy && SavedProfiles.Count > 0);
+        BackupWebDavCommand = new AsyncRelayCommand(BackupWebDavAsync, () => !IsBusy && SavedProfiles.Count > 0);
 
         RefreshPackagesCommand = new AsyncRelayCommand(RefreshPackagesAsync, () => !IsBusy);
         ImportExternalZipCommand = new AsyncRelayCommand(ImportExternalZipAsync, () => !IsBusy);
@@ -271,7 +281,12 @@ public sealed class AppConfigBackupViewModel : ObservableObject
 
     // ---------- 集合与绑定属性 ----------
 
-    public ObservableCollection<AppConfigProfileRowViewModel> VisibleProfiles { get; } = new();
+    /// <summary>左侧：待添加软件列表（尚未加入右侧备份清单）。</summary>
+    public ObservableCollection<AppConfigProfileRowViewModel> AvailableProfiles { get; } = new();
+
+    /// <summary>右侧：已添加并保存的备份清单（点击下方备份时只备份这里面的软件）。</summary>
+    public ObservableCollection<AppConfigProfileRowViewModel> SavedProfiles { get; } = new();
+
     public ObservableCollection<AppConfigBackupPackageInfo> Packages { get; } = new();
     public ObservableCollection<ArchiveRestoreItemRow> ArchiveItems { get; } = new();
 
@@ -300,7 +315,7 @@ public sealed class AppConfigBackupViewModel : ObservableObject
         {
             if (SetProperty(ref _searchText, value))
             {
-                ApplyProfileFilter();
+                RebuildDualLists();
             }
         }
     }
@@ -312,7 +327,7 @@ public sealed class AppConfigBackupViewModel : ObservableObject
         {
             if (SetProperty(ref _onlyDetected, value))
             {
-                ApplyProfileFilter();
+                RebuildDualLists();
             }
         }
     }
@@ -361,24 +376,29 @@ public sealed class AppConfigBackupViewModel : ObservableObject
         private set => SetProperty(ref _inspectedManifestHeader, value);
     }
 
-    public int SelectedRowCount => _allRows.Count(r => r.IsSelected);
+    public string AvailableSummaryText => $"待选软件 ({AvailableProfiles.Count})";
 
-    public string SelectionSummaryText
+    public string SavedSummaryText
     {
         get
         {
-            var selected = _allRows.Where(r => r.IsSelected).ToList();
-            var detectedCount = _allRows.Count(r => r.IsDetected);
-            var bytes = selected.Sum(r => r.TotalBytes);
-            return $"已检测到 {detectedCount} / {_allRows.Count} 款软件 · 已勾选 {selected.Count} 项（预计 {AppConfigBackupService.FormatBytes(bytes)}）";
+            var bytes = SavedProfiles.Sum(r => r.TotalBytes);
+            return SavedProfiles.Count == 0
+                ? "备份清单（空 · 请从左侧添加）"
+                : $"已保存备份清单 ({SavedProfiles.Count} 款 · 预计 {AppConfigBackupService.FormatBytes(bytes)})";
         }
     }
+
+    public bool IsSavedEmpty => SavedProfiles.Count == 0;
 
     // ---------- 命令 ----------
 
     public ICommand ScanCommand { get; }
-    public ICommand SelectAllVisibleCommand { get; }
-    public ICommand ClearSelectionCommand { get; }
+    public ICommand AddToSavedCommand { get; }
+    public ICommand AddAllDetectedCommand { get; }
+    public ICommand RemoveFromSavedCommand { get; }
+    public ICommand ClearSavedCommand { get; }
+
     public ICommand AddCustomProfileCommand { get; }
     public ICommand EditCustomProfileCommand { get; }
     public ICommand DeleteCustomProfileCommand { get; }
@@ -406,30 +426,14 @@ public sealed class AppConfigBackupViewModel : ObservableObject
 
     public void ReloadProfilesFromCatalog()
     {
-        var prevSelected = _allRows.Where(r => r.IsSelected).Select(r => r.Id)
-            .ToHashSet(StringComparer.OrdinalIgnoreCase);
-
         _allRows.Clear();
         var profiles = _services.AppConfigBackup.GetAllProfiles(_services.Data.CustomConfigProfiles);
         foreach (var p in profiles)
         {
-            var row = new AppConfigProfileRowViewModel(p)
-            {
-                IsSelected = prevSelected.Contains(p.Id),
-            };
-            row.PropertyChanged += (_, e) =>
-            {
-                if (e.PropertyName == nameof(AppConfigProfileRowViewModel.IsSelected))
-                {
-                    OnPropertyChanged(nameof(SelectedRowCount));
-                    OnPropertyChanged(nameof(SelectionSummaryText));
-                    RaiseCanExecuteAll();
-                }
-            };
-            _allRows.Add(row);
+            _allRows.Add(new AppConfigProfileRowViewModel(p));
         }
 
-        ApplyProfileFilter();
+        RebuildDualLists();
     }
 
     public async Task ScanAsync()
@@ -453,24 +457,15 @@ public sealed class AppConfigBackupViewModel : ObservableObject
                 if (map.TryGetValue(row.Id, out var scan))
                 {
                     row.ApplyScan(scan);
-                    if (!_hasScannedOnce)
-                    {
-                        row.IsSelected = scan.IsDetected;
-                    }
-                    else if (!scan.IsDetected)
-                    {
-                        row.IsSelected = false;
-                    }
                 }
             }
 
             _hasScannedOnce = true;
-            ApplyProfileFilter();
+            RebuildDualLists();
             var detected = _allRows.Count(r => r.IsDetected);
-            var running = _allRows.Where(r => r.IsDetected && r.IsRunning).Select(r => r.Name).ToList();
-            StatusMessage = running.Count > 0
-                ? $"扫描完成：检测到 {detected} 款软件配置（注意：{string.Join("、", running)} 正在运行，还原前建议先关闭）"
-                : $"扫描完成：检测到 {detected} 款软件配置，已自动勾选。";
+            StatusMessage = SavedProfiles.Count > 0
+                ? $"扫描完成：本机检测到 {detected} 款软件；右侧备份清单已有 {SavedProfiles.Count} 款软件。"
+                : $"扫描完成：本机检测到 {detected} 款软件，请将需要备份的软件从左侧「添加」到右侧清单。";
         }
         catch (Exception ex)
         {
@@ -483,13 +478,20 @@ public sealed class AppConfigBackupViewModel : ObservableObject
         }
     }
 
-    private void ApplyProfileFilter()
+    private void RebuildDualLists()
     {
         var query = (SearchText ?? string.Empty).Trim();
-        VisibleProfiles.Clear();
+        AvailableProfiles.Clear();
+        SavedProfiles.Clear();
 
         foreach (var row in _allRows)
         {
+            if (_savedIds.Contains(row.Id))
+            {
+                SavedProfiles.Add(row);
+                continue;
+            }
+
             if (OnlyDetected && _hasScannedOnce && !row.IsDetected && !row.IsCustom)
             {
                 continue;
@@ -503,23 +505,85 @@ public sealed class AppConfigBackupViewModel : ObservableObject
                 continue;
             }
 
-            VisibleProfiles.Add(row);
+            AvailableProfiles.Add(row);
         }
 
-        OnPropertyChanged(nameof(SelectedRowCount));
-        OnPropertyChanged(nameof(SelectionSummaryText));
+        OnPropertyChanged(nameof(AvailableSummaryText));
+        OnPropertyChanged(nameof(SavedSummaryText));
+        OnPropertyChanged(nameof(IsSavedEmpty));
         RaiseCanExecuteAll();
     }
 
-    private void SetAllVisibleSelected(bool value)
+    private void PersistSavedIds()
     {
-        foreach (var row in VisibleProfiles)
+        _services.Data.SavedConfigProfileIds = _allRows
+            .Where(r => _savedIds.Contains(r.Id))
+            .Select(r => r.Id)
+            .ToList();
+        _services.SaveDataInBackground();
+    }
+
+    // ---------- 左右穿梭：添加 / 移除备份清单 ----------
+
+    private void AddToSaved(object? param)
+    {
+        if (param is not AppConfigProfileRowViewModel row)
         {
-            if (!value || row.IsDetected || !_hasScannedOnce)
-            {
-                row.IsSelected = value;
-            }
+            return;
         }
+
+        if (_savedIds.Add(row.Id))
+        {
+            PersistSavedIds();
+            RebuildDualLists();
+            StatusMessage = $"已将「{row.Name}」添加到右侧备份清单并保存。";
+        }
+    }
+
+    private void AddAllDetected()
+    {
+        var toAdd = AvailableProfiles.Where(r => r.IsDetected).ToList();
+        if (toAdd.Count == 0)
+        {
+            return;
+        }
+
+        foreach (var row in toAdd)
+        {
+            _savedIds.Add(row.Id);
+        }
+
+        PersistSavedIds();
+        RebuildDualLists();
+        StatusMessage = $"已批量添加 {toAdd.Count} 款已检测软件到右侧备份清单并保存。";
+    }
+
+    private void RemoveFromSaved(object? param)
+    {
+        if (param is not AppConfigProfileRowViewModel row)
+        {
+            return;
+        }
+
+        if (_savedIds.Remove(row.Id))
+        {
+            PersistSavedIds();
+            RebuildDualLists();
+            StatusMessage = $"已从备份清单移除「{row.Name}」。";
+        }
+    }
+
+    private void ClearSaved()
+    {
+        if (_savedIds.Count == 0)
+        {
+            return;
+        }
+
+        _savedIds.Clear();
+        PersistSavedIds();
+        RebuildDualLists();
+        StatusMessage = "已清空右侧备份清单。";
     }
 
     // ---------- 自定义规则增删改 ----------
@@ -539,6 +603,9 @@ public sealed class AppConfigBackupViewModel : ObservableObject
         }
 
         _services.Data.CustomConfigProfiles.Add(edited);
+        // 新增的自定义软件自动加入右侧备份清单，省去二次点击
+        _savedIds.Add(edited.Id);
+        _services.Data.SavedConfigProfileIds = _savedIds.ToList();
         _services.SaveData();
         _ = ScanAsync();
     }
@@ -580,8 +647,9 @@ public sealed class AppConfigBackupViewModel : ObservableObject
             return;
         }
 
-        _services.Data.CustomConfigProfiles.RemoveAll(
-            p => p.Id.Equals(row.Id, StringComparison.OrdinalIgnoreCase));
+        _savedIds.Remove(row.Id);
+        _services.Data.SavedConfigProfileIds.RemoveAll(id => id.Equals(row.Id, StringComparison.OrdinalIgnoreCase));
+        _services.Data.CustomConfigProfiles.RemoveAll(p => p.Id.Equals(row.Id, StringComparison.OrdinalIgnoreCase));
         _services.SaveData();
         _ = ScanAsync();
     }
@@ -607,15 +675,12 @@ public sealed class AppConfigBackupViewModel : ObservableObject
         }
     }
 
-    // ---------- 备份执行 ----------
+    // ---------- 备份执行（仅备份右侧已保存清单） ----------
 
-    private List<AppConfigProfile> GetSelectedProfiles()
-        => _allRows.Where(r => r.IsSelected).Select(r => r.Profile).ToList();
+    private List<AppConfigProfile> GetSavedProfilesToBackup()
+        => SavedProfiles.Select(r => r.Profile).ToList();
 
-    private async Task BackupLocalAsync()
-    {
-        await RunBackupCoreAsync(targetZipPath: null, uploadWebDav: false);
-    }
+    private Task BackupLocalAsync() => RunBackupCoreAsync(targetZipPath: null, uploadWebDav: false);
 
     private async Task BackupExportToFileAsync()
     {
@@ -642,15 +707,15 @@ public sealed class AppConfigBackupViewModel : ObservableObject
 
     private async Task RunBackupCoreAsync(string? targetZipPath, bool uploadWebDav)
     {
-        var selected = GetSelectedProfiles();
+        var selected = GetSavedProfilesToBackup();
         if (selected.Count == 0)
         {
-            StatusMessage = "请先勾选至少一个要备份的软件。";
+            StatusMessage = "右侧备份清单为空，请先从左侧添加软件。";
             return;
         }
 
         IsBusy = true;
-        StatusMessage = $"正在打包 {selected.Count} 款软件的配置…";
+        StatusMessage = $"正在打包右侧清单中的 {selected.Count} 款软件配置…";
         try
         {
             var result = await _services.AppConfigBackup.CreateBackupArchiveAsync(
@@ -738,7 +803,7 @@ public sealed class AppConfigBackupViewModel : ObservableObject
         Packages.Clear();
         ArchiveItems.Clear();
         _inspectedArchivePath = string.Empty;
-        InspectedManifestHeader = "在上方选择一个备份包后，可查看明细并勾选还原。";
+        InspectedManifestHeader = "选择左侧备份包查看明细";
 
         if (PackageSourceIndex == 1)
         {
@@ -776,7 +841,7 @@ public sealed class AppConfigBackupViewModel : ObservableObject
             }
 
             StatusMessage = local.Count == 0
-                ? (isRollback ? "暂无还原前回滚快照。" : "本地暂无配置备份包，点击上方「备份到本地」即可创建。")
+                ? (isRollback ? "暂无还原前回滚快照。" : "本地暂无配置备份包。")
                 : $"已加载 {local.Count} 个{(isRollback ? "回滚快照" : "本地备份包")}。";
         }
     }
@@ -789,14 +854,13 @@ public sealed class AppConfigBackupViewModel : ObservableObject
         var pkg = SelectedPackage;
         if (pkg is null)
         {
-            InspectedManifestHeader = "在上方选择一个备份包后，可查看明细并勾选还原。";
+            InspectedManifestHeader = "选择左侧备份包查看明细";
             RaiseCanExecuteAll();
             return;
         }
 
         if (pkg.IsRemote)
         {
-            InspectedManifestHeader = $"云端包：{pkg.FileName}（点击下方「还原选中软件」时自动下载并解析，或先下载预览）";
             await DownloadAndInspectRemotePackageAsync(pkg);
             return;
         }
@@ -812,14 +876,14 @@ public sealed class AppConfigBackupViewModel : ObservableObject
         }
 
         IsBusy = true;
-        StatusMessage = $"正在从 WebDAV 下载 {pkg.FileName} 以预览内容…";
+        StatusMessage = $"正在从 WebDAV 下载 {pkg.FileName}…";
         try
         {
             var cacheDir = Path.Combine(AppPaths.ConfigBackupsDir, "remote-cache");
             var localPath = Path.Combine(cacheDir, pkg.FileName);
             await _services.WebDav.DownloadConfigBackupAsync(_services.Settings, pkg.FileName, localPath);
             LoadManifestFromLocalZip(localPath);
-            StatusMessage = $"已拉取云端备份包 {pkg.FileName}，勾选软件后即可还原。";
+            StatusMessage = $"已拉取云端备份包 {pkg.FileName}。";
         }
         catch (Exception ex)
         {
@@ -853,8 +917,8 @@ public sealed class AppConfigBackupViewModel : ObservableObject
             var manifest = _services.AppConfigBackup.InspectArchive(zipPath);
             _inspectedArchivePath = zipPath;
             InspectedManifestHeader =
-                $"备份时间：{manifest.CreatedAt.LocalDateTime:yyyy-MM-dd HH:mm:ss} · 来源：{manifest.MachineName} ({manifest.UserName})"
-                + (manifest.SensitiveExcluded ? " · 已排除敏感凭证" : string.Empty);
+                $"{manifest.CreatedAt.LocalDateTime:yyyy-MM-dd HH:mm} · {manifest.MachineName} ({manifest.UserName})"
+                + (manifest.SensitiveExcluded ? " · 不含敏感凭证" : string.Empty);
 
             foreach (var item in manifest.Items)
             {
@@ -887,7 +951,6 @@ public sealed class AppConfigBackupViewModel : ObservableObject
             return;
         }
 
-        // 检查目标软件是否正在运行，防止退出时旧内存配置覆盖刚还原的文件
         var runningApps = new List<string>();
         foreach (var item in selectedItems)
         {
@@ -901,7 +964,7 @@ public sealed class AppConfigBackupViewModel : ObservableObject
         var names = string.Join("、", selectedItems.Select(i => i.ProfileName));
         var warnRunning = runningApps.Count > 0
             ? $"\n\n⚠ 检测到以下软件正在运行：\n• {string.Join("\n• ", runningApps)}\n强烈建议先关闭这些软件再还原，否则软件退出时会把旧配置重新写回硬盘！\n\n是否仍要继续还原？"
-            : "\n\n还原前会自动为本机现有配置生成回滚快照（可在「回滚快照」页签一键恢复）。确定继续吗？";
+            : "\n\n还原前会自动为本机现有配置生成回滚快照（可在「还原前回滚快照」一键恢复）。确定继续吗？";
 
         var confirmed = Confirm?.Invoke("确认还原软件配置", $"即将还原以下 {selectedItems.Count} 款软件的配置：\n{names}{warnRunning}") ?? false;
         if (!confirmed)
@@ -1005,6 +1068,10 @@ public sealed class AppConfigBackupViewModel : ObservableObject
     private void RaiseCanExecuteAll()
     {
         (ScanCommand as AsyncRelayCommand)?.RaiseCanExecuteChanged();
+        (AddToSavedCommand as RelayCommand)?.RaiseCanExecuteChanged();
+        (AddAllDetectedCommand as RelayCommand)?.RaiseCanExecuteChanged();
+        (RemoveFromSavedCommand as RelayCommand)?.RaiseCanExecuteChanged();
+        (ClearSavedCommand as RelayCommand)?.RaiseCanExecuteChanged();
         (AddCustomProfileCommand as RelayCommand)?.RaiseCanExecuteChanged();
         (EditCustomProfileCommand as RelayCommand)?.RaiseCanExecuteChanged();
         (DeleteCustomProfileCommand as RelayCommand)?.RaiseCanExecuteChanged();

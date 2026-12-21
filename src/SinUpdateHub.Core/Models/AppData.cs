@@ -15,6 +15,9 @@ public sealed class AppData
 
     /// <summary>用户自定义的软件配置备份规则列表。</summary>
     public List<AppConfigProfile> CustomConfigProfiles { get; set; } = new();
+
+    /// <summary>用户已添加到右侧备份清单的软件规则 ID 列表（仅备份清单内软件）。</summary>
+    public List<string> SavedConfigProfileIds { get; set; } = new();
 }
 
 /// <summary>备份/导出文件（WebDAV 上传与本地导出共用同一结构）。</summary>
@@ -27,6 +30,7 @@ public sealed class BackupDocument
     public List<AppEntry> Entries { get; set; } = new();
     public List<NoteSection> NoteSections { get; set; } = new();
     public List<AppConfigProfile> CustomConfigProfiles { get; set; } = new();
+    public List<string> SavedConfigProfileIds { get; set; } = new();
 
     public static BackupDocument From(AppData data) => new()
     {
@@ -35,6 +39,7 @@ public sealed class BackupDocument
         Entries = (data.Entries ?? new List<AppEntry>()).Where(e => e is not null).Select(e => e.Clone()).ToList(),
         NoteSections = NoteSection.CloneList(data.NoteSections),
         CustomConfigProfiles = (data.CustomConfigProfiles ?? new List<AppConfigProfile>()).Where(p => p is not null).Select(p => p.Clone()).ToList(),
+        SavedConfigProfileIds = (data.SavedConfigProfileIds ?? new List<string>()).Where(id => !string.IsNullOrWhiteSpace(id)).Distinct(StringComparer.OrdinalIgnoreCase).ToList(),
     };
 
     public AppData ToAppData() => new()
@@ -43,6 +48,7 @@ public sealed class BackupDocument
         Entries = (Entries ?? new List<AppEntry>()).Where(e => e is not null).Select(e => e.Clone()).ToList(),
         NoteSections = NoteSection.CloneList(NoteSections),
         CustomConfigProfiles = (CustomConfigProfiles ?? new List<AppConfigProfile>()).Where(p => p is not null).Select(p => p.Clone()).ToList(),
+        SavedConfigProfileIds = (SavedConfigProfileIds ?? new List<string>()).Where(id => !string.IsNullOrWhiteSpace(id)).Distinct(StringComparer.OrdinalIgnoreCase).ToList(),
     };
 }
 
