@@ -134,28 +134,30 @@ public sealed class AppConfigProfileRowViewModel : ObservableObject
         {
             if (!IsDetected)
             {
-                return "未在本机检测到配置";
+                return "未检测到";
             }
 
             var parts = new List<string>();
             if (FileCount > 0)
             {
-                parts.Add($"{FileCount} 个文件 · {AppConfigBackupService.FormatBytes(TotalBytes)}");
+                parts.Add($"{FileCount} 文件 · {AppConfigBackupService.FormatBytes(TotalBytes)}");
             }
 
             if (RegistryKeyCount > 0)
             {
-                parts.Add($"{RegistryKeyCount} 项注册表");
+                parts.Add($"{RegistryKeyCount} 注册表");
             }
 
             if (SkippedLargeFileCount > 0)
             {
-                parts.Add($"已跳过 {SkippedLargeFileCount} 个大文件");
+                parts.Add($"跳过 {SkippedLargeFileCount} 大文件");
             }
 
-            return "已检测到：" + string.Join("，", parts);
+            return string.Join(" · ", parts);
         }
     }
+
+    public string RowToolTip => HasNotes ? $"{Name}\n{StatusSummary}\n\n说明：{Notes}" : $"{Name}\n{StatusSummary}";
 
     public void ApplyScan(AppConfigScanResult scan)
     {
